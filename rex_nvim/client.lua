@@ -11,6 +11,13 @@ local pid = fn.getpid()
 local base, active, announced
 local token = 0
 
+-- Set in the Neovim of a review, see review.lua. The project's Neovim may have
+-- the same files open, so this one makes no swap files for them.
+local review = vim.env.REX_NVIM_REVIEW and vim.json.decode(vim.env.REX_NVIM_REVIEW)
+vim.env.REX_NVIM_REVIEW = nil
+M.reviewing = review ~= nil
+if review then vim.o.swapfile = false end
+
 local function notify(chan, event, ...)
   if bridges[chan] and not pcall(vim.rpcnotify, chan, "rex." .. event, ...) then bridges[chan] = nil end
 end
@@ -100,7 +107,7 @@ local function status(win, buf, is_active)
   local accent = (mode == "i" or mode == "t") and c.insert or mode:match("[vVsS\22]") and c.visual or c.accent
   if is_active then left[1] = { " " .. (mode_names[mode] or mode) .. " ", c.on_accent, accent, true } end
   local name = api.nvim_buf_get_name(buf)
-  local label = name == "" and "Untitled" or fn.fnamemodify(name, ":~:.")
+  local label = review and review.label(buf) or name == "" and "Untitled" or fn.fnamemodify(name, ":~:.")
   if vim.bo[buf].buftype == "quickfix" then label = vim.w[win].quickfix_title or "Quickfix" end
   local color = c.dim
   if is_active then color = c.fg end -- which can be nil, the theme's own
@@ -128,6 +135,12 @@ end
 
 -- Publishing -----------------------------------------------------------------
 
+-- The size of a window that shows a whole pane. The last row is the status line.
+local function fit(view, width, height)
+  view.width, view.height = width or view.width, height and math.max(1, height - 1) or view.height
+  api.nvim_win_set_config(view.win, { width = view.width, height = view.height })
+end
+
 local changed
 local function publish()
   -- No event tells that a "Press ENTER" prompt is over.
@@ -137,13 +150,17 @@ local function publish()
   if active and views[active] then views[active].used = vim.uv.now() end
   for id, view in pairs(views) do
     if valid(view.win) then
+      -- codediff.nvim arranges its windows itself, but here the panes decide.
+      local resized = view.width and not view.layer
+        and (api.nvim_win_get_width(view.win) ~= view.width or api.nvim_win_get_height(view.win) ~= view.height)
+      if review and resized then fit(view) end
       local buf = api.nvim_win_get_buf(view.win)
       local state = {
         pid = pid, window = view.win, buffer = buf, path = api.nvim_buf_get_name(buf),
         cursor = api.nvim_win_get_cursor(view.win), modified = vim.bo[buf].modified,
         active = active == id, buftype = vim.bo[buf].buftype, filetype = vim.bo[buf].filetype,
         mode = api.nvim_get_mode().mode, layer = view.layer and true or nil,
-        icon = not view.layer and icon(buf) or nil,
+        icon = not view.layer and icon(buf) or nil, label = review and review.label(buf) or nil,
         base = active == id and win ~= base and normal(win) or nil,
         status = not view.layer and status(view.win, buf, active == id) or nil,
       }
@@ -241,12 +258,13 @@ local function abandoned()
   return { win = view.win }
 end
 
+local attached -- called with the ID of every new pane
 local function attach(req)
   local id, view = req.id, views[req.id]
   local same = req.pid == pid
   if view and valid(view.win) then
     view.chan, view.state = req.chan, nil
-    api.nvim_win_set_config(view.win, { width = req.width, height = math.max(1, req.height - 1) })
+    fit(view, req.width, req.height)
   elseif req.token then
     if not (same and layers[req.token]) then
       notify(req.chan, "close", id)
@@ -255,22 +273,24 @@ local function attach(req)
     view = { win = open_window(scratch(), req.width, req.height), layer = req.token }
   elseif same and valid(req.window) and not by_win[req.window] then
     view = { win = req.window }
-    api.nvim_win_set_config(view.win, { width = req.width, height = math.max(1, req.height - 1) })
+    fit(view, req.width, req.height)
   else
     local buf = same and req.buffer and api.nvim_buf_is_valid(req.buffer) and req.buffer
-    local path = not buf and req.path ~= "" and req.path or nil
+    local path = not buf and not review and req.path ~= "" and req.path or nil
     view = not buf and not path and abandoned()
     if view then
-      api.nvim_win_set_config(view.win, { width = req.width, height = math.max(1, req.height - 1) })
+      fit(view, req.width, req.height)
     else
-      view = { win = open_window(buf or path and scratch() or next_buffer(), req.width, req.height - 1) }
+      view = { win = open_window(buf or (path or review) and scratch() or next_buffer(), req.width, req.height - 1) }
     end
     if path then edit(view.win, path, req.cursor) end
   end
   view.chan = req.chan
   views[id], by_win[view.win] = view, id
+  if not view.layer then view.width, view.height = req.width, math.max(1, req.height - 1) end
   api.nvim_set_current_win(view.win)
   active, announced = id, id
+  if attached then attached(id) end
 end
 
 local function close(id)
@@ -312,6 +332,42 @@ local function adopt_tab()
   vim.cmd("silent! tabonly!")
   api.nvim_win_set_buf(base, scratch())
   if id then tell(id, { layout = { kind = "tab", buffer = buf, pid = pid } }) end
+end
+
+-- Show the windows of the current tab page as panes, from left to right. The
+-- first one takes over the pane that is there. A share is the part that stays
+-- on the left when the next pane is split off.
+local spread_out = not review
+local function spread(wins, shares, done)
+  local id, last = active, 1
+  base = api.nvim_open_win(scratch(), false, { split = "below", win = -1, height = 1 })
+  for _, win in ipairs(wins) do
+    local width, height = api.nvim_win_get_width(win), api.nvim_win_get_height(win)
+    api.nvim_win_set_config(win, { external = true, width = width, height = height, border = "none" })
+  end
+  -- After a crash, the panes of the review before it are still there.
+  for other in pairs(views) do
+    if other ~= id then
+      close(other)
+      broadcast("close", other)
+    end
+  end
+  local view = views[id]
+  local old = view.win
+  by_win[old], by_win[wins[1]], view.win = nil, id, wins[1]
+  fit(view)
+  api.nvim_win_close(old, true)
+  local function split(from)
+    last = last + 1
+    if not wins[last] then
+      attached, spread_out = nil, true
+      return done()
+    end
+    tell(from, { layout = { kind = "right", window = wins[last], pid = pid, ratio = shares[last - 1] } })
+  end
+  attached = function(new) if by_win[wins[last]] == new then vim.schedule(function() split(new) end) end end
+  split(id)
+  changed()
 end
 
 -- Rex surfaces ---------------------------------------------------------------
@@ -479,11 +535,30 @@ local symbols = dofile(dir .. "/symbols.lua") {
 }
 
 local closing = dofile(dir .. "/closing.lua") {
+  review = M.reviewing,
   edit = function(path)
     edit(base, path)
     return api.nvim_win_get_buf(base)
   end,
 }
+
+if review then
+  review = dofile(dir .. "/review.lua") {
+    what = review, spread = spread,
+    action = function(name, args) return closing.action(name, args, active) end,
+  }
+  attached = function()
+    attached = nil
+    vim.defer_fn(review.start, 200)
+  end
+end
+
+--- Review what is not committed, in a tab of its own.
+function M.review()
+  closing.action("review", { path = vim.uv.cwd() }, active, vim.schedule_wrap(function(result)
+    if result.code ~= 0 then vim.notify(vim.trim(result.stderr), vim.log.levels.WARN, { title = "Review" }) end
+  end))
+end
 
 -- Windows whose Rex block closed while no bridge was listening.
 local function prune()
@@ -523,6 +598,8 @@ function M.request(chan, req)
     files(id, req.files)
   elseif req.outline then
     symbols(req.outline)
+  elseif req.review then
+    review.asked(vim.json.decode(req.review))
   elseif req.error then
     vim.notify(req.error, vim.log.levels.ERROR, { title = "rex.nvim" })
     if req.token and layers[req.token] then
@@ -538,9 +615,12 @@ function M.request(chan, req)
     vim.schedule(function() start_layer(id) end)
   elseif req.width then
     if valid(view.win) then
-      local height = view.layer and req.height or req.height - 1
-      api.nvim_win_set_config(view.win, { width = req.width, height = math.max(1, height) })
-      if view.layer then relayout() end
+      if view.layer then
+        api.nvim_win_set_config(view.win, { width = req.width, height = math.max(1, req.height) })
+        relayout()
+      else
+        fit(view, req.width, req.height)
+      end
     end
   elseif req.path then
     edit(view.win, req.path)
@@ -595,12 +675,12 @@ on("OptionSet", recolor, { pattern = "termguicolors" })
 on("WinNew", function()
   local win = api.nvim_get_current_win()
   vim.schedule(function()
-    if #api.nvim_list_tabpages() > 1 then return end
+    if not spread_out or #api.nvim_list_tabpages() > 1 and not review then return end
     ensure_base()
     adopt(win)
   end)
 end)
-on("TabNewEntered", function() vim.schedule(adopt_tab) end)
+if not review then on("TabNewEntered", function() vim.schedule(adopt_tab) end) end
 on("WinEnter", function()
   if api.nvim_get_current_win() ~= base then return end
   -- Closing a pane can land in the hidden window. Continue in a visible one.
@@ -672,7 +752,7 @@ on("VimEnter", function()
   ensure_base()
   vim.o.hidden = true
   local first = api.nvim_win_get_buf(base)
-  recover()
+  if not review then recover() end
   closing.restore()
   api.nvim_win_set_buf(base, scratch())
   if api.nvim_buf_is_valid(first) and replaceable(first) then api.nvim_buf_delete(first, {}) end

@@ -13,12 +13,14 @@ nvim --clean -l tests/run.lua          # all suites at once, about 20 seconds
 nvim --clean -l tests/run.lua tree     # one suite
 ```
 
-Each suite starts a private Rex server with its own configuration and state, and leaves yours alone. Only the real app can show a question or a drag, so the suites use stand-ins for those. The `config` suite downloads the bundled plugins. Set `REX=/path/to/rex` to test another build, or `KEEP=1` to keep a failed suite's files. After changing the source, run `rex config reload`. Changes to `client.lua`, `closing.lua`, `files.lua` or `config/` need a new Neovim, so also close the project's tab and open it again.
+Each suite starts a private Rex server with its own configuration and state, and leaves yours alone. Only the real app can show a question or a drag, so the suites use stand-ins for those. The `config` and `review` suites download plugins. Set `REX=/path/to/rex` to test another build, or `KEEP=1` to keep a failed suite's files. After changing the source, run `rex config reload`. Changes to `client.lua`, `closing.lua`, `files.lua`, `review.lua` or `config/` need a new Neovim, so also close the project's tab and open it again.
 
 Each project's socket, log and unsaved text are in `~/.local/state/rex.nvim`.
 
 ## Commands for plugins and scripts
 
-`:RexVsplit`, `:RexSplit` and `:RexTab` open a file or the current buffer in a pane, `:RexTree` goes to the tree, and `:RexTerminal [command]` opens a Rex terminal. In Neovim, `require("rex_nvim")` has `open`, `terminal`, `layer`, `tree`, `zoom` and `navigate`.
+`:RexVsplit`, `:RexSplit` and `:RexTab` open a file or the current buffer in a pane, `:RexTree` goes to the tree, and `:RexTerminal [command]` opens a Rex terminal. In Neovim, `require("rex_nvim")` has `open`, `terminal`, `layer`, `review`, `tree`, `zoom` and `navigate`.
+
+`rex do review` takes `path=FOLDER`, `base=BRANCH` and `target=BRANCH`. A review runs in a Neovim of its own.
 
 `rex do open_project` takes `root=FOLDER`, `path=FILE` and `clean=true`, which leaves out the bundled configuration.

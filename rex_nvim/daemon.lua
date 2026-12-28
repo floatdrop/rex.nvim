@@ -1,15 +1,17 @@
--- One detached Neovim per project. It is not a child of the plugin or the Rex
--- server, so unsaved work, undo history and language servers survive both.
+-- One detached Neovim per project, and one for a review of it. They are not
+-- children of the plugin or the Rex server, so unsaved work, undo history and
+-- language servers survive both. The kind is "bundled", "clean" (without the
+-- bundled configuration) or "review".
 local uv = vim.uv
 local dir = vim.fs.dirname(vim.fs.abspath(debug.getinfo(1, "S").source:sub(2)))
 local daemon = {}
 
-local function base_path(root, clean)
+local function base_path(root, kind)
   local state = vim.env.XDG_STATE_HOME
   if not state or state == "" then state = uv.os_homedir() .. "/.local/state" end
   state = state .. "/rex.nvim"
   vim.fn.mkdir(state, "p", tonumber("700", 8))
-  return state .. "/" .. vim.fn.sha256(root .. (clean and "\nclean" or "")):sub(1, 16)
+  return state .. "/" .. vim.fn.sha256(root .. (kind ~= "bundled" and "\n" .. kind or "")):sub(1, 16)
 end
 
 local function try(path)
@@ -20,7 +22,7 @@ local function try(path)
   pipe:close()
 end
 
-local function environment()
+local function environment(review)
   local env = vim.fn.environ()
   -- Set by the nvim -l that runs this file, or private to the plugin.
   for _, name in ipairs({ "NVIM", "VIM", "VIMRUNTIME", "MYVIMRC", "NVIM_LOG_FILE", "REX_PLUGIN_PIPES" }) do
@@ -28,6 +30,7 @@ local function environment()
   end
   env.NVIM_APPNAME = "rex.nvim"
   env.REX_NVIM_CLIENT = dir .. "/client.lua"
+  env.REX_NVIM_REVIEW = review
   local list = {}
   for name, value in pairs(env) do list[#list + 1] = name .. "=" .. value end
   return list
@@ -37,16 +40,16 @@ end
 local load_client = [[lua local ok, err = xpcall(dofile, debug.traceback, vim.env.REX_NVIM_CLIENT)
   if not ok then io.stderr:write(err) os.exit(1) end]]
 
-local function spawn(root, clean, sock, log)
+local function spawn(root, kind, review, sock, log)
   local args = {
     "--headless", "--listen", sock, "--cmd", "let g:rex_nvim = v:true",
     "--cmd", (load_client:gsub("%s*\n%s*", " ")),
   }
-  vim.list_extend(args, clean and { "--clean" } or { "-u", dir .. "/config/init.lua" })
+  vim.list_extend(args, kind == "clean" and { "--clean" } or { "-u", dir .. "/config/init.lua" })
   local out = assert(uv.fs_open(log, "w", tonumber("600", 8)))
   local state = {}
   local handle, err = uv.spawn(vim.v.progpath, {
-    args = args, cwd = root, env = environment(), detached = true, stdio = { nil, out, out },
+    args = args, cwd = root, env = environment(review), detached = true, stdio = { nil, out, out },
   }, function(code) state.exited = code end)
   uv.fs_close(out)
   if handle then handle:unref() else state.exited = err end
@@ -69,13 +72,14 @@ local function locked(path, run)
 end
 
 --- Why Neovim is not there, from what it printed.
-function daemon.failure(root, clean)
-  local log = base_path(root, clean) .. ".log"
+function daemon.failure(root, kind)
+  local log = base_path(root, kind) .. ".log"
   return "Neovim did not start.\n" .. table.concat(uv.fs_stat(log) and vim.fn.readfile(log, "", 20) or {}, "\n")
 end
 
-function daemon.connect(root, clean)
-  local path = base_path(root, clean)
+--- review: what to review, as JSON, if that is the kind.
+function daemon.connect(root, kind, review)
+  local path = base_path(root, kind)
   local sock, log = path .. ".sock", path .. ".log"
   local pipe = try(sock)
   if pipe then return pipe end
@@ -83,14 +87,14 @@ function daemon.connect(root, clean)
     pipe = try(sock)
     if pipe then return pipe end
     uv.fs_unlink(sock)
-    local state = spawn(root, clean, sock, log)
+    local state = spawn(root, kind, review, sock, log)
     local deadline = uv.now() + 10000
     while not state.exited and uv.now() < deadline do
       pipe = uv.fs_stat(sock) and try(sock)
       if pipe then return pipe end
       vim.wait(10)
     end
-    return nil, daemon.failure(root, clean)
+    return nil, daemon.failure(root, kind)
   end)
 end
 

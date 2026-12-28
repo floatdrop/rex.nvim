@@ -42,6 +42,8 @@ local groups = {
   FlashMatch = { nil, selected }, WhichKey = { magenta }, WhichKeyDesc = {}, WhichKeyGroup = { blue }, WhichKeySeparator = { faint },
   SnacksPickerSearch = { yellow, bold = true, underline = true }, SnacksPickerDir = { dim }, SnacksPickerMatch = { blue, bold = true },
   SnacksPickerPrompt = { magenta }, SnacksPickerTotals = { dim }, SnacksPickerListCursorLine = { nil, selected }, SnacksPickerPreviewCursorLine = { nil, selected },
+  RexInserted = { nil, 28, bold = true }, RexDeleted = { nil, 88, bold = true },
+  ReviewNoteLine = { nil, 17 }, ReviewSuggestionLine = { nil, 23 }, ReviewIssueLine = { nil, 58 }, ReviewPraiseLine = { nil, 53 },
   MiniIconsAzure = { cyan }, MiniIconsBlue = { blue }, MiniIconsCyan = { cyan }, MiniIconsGreen = { green }, MiniIconsGrey = { dim },
   MiniIconsOrange = { yellow }, MiniIconsPurple = { magenta }, MiniIconsRed = { red }, MiniIconsYellow = { yellow },
 }

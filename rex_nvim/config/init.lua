@@ -27,6 +27,17 @@ for _, repository in ipairs({
   plugins[#plugins + 1] = { src = "https://github.com/" .. repository }
 end
 
+-- Only a review needs these, and it uses parts of them that are not documented.
+-- So these are the versions that the tests ran with.
+if rex.reviewing then
+  for repository, version in pairs({
+    ["georgeguimaraes/review.nvim"] = "v1.14.1", ["esmuellert/codediff.nvim"] = "v4.2.2",
+    ["MunifTanjim/nui.nvim"] = "0.4.0",
+  }) do
+    plugins[#plugins + 1] = { src = "https://github.com/" .. repository, version = version }
+  end
+end
+
 -- The first start downloads them, which takes a while. Show in the pane what
 -- is still missing.
 local downloading, downloaded = {}, 0
@@ -54,6 +65,14 @@ if not complete then
     .. "\n\nTo try again, close this tab and open the project again."
     .. "\nPress any key to edit without search, completion and the other extras.")
   return
+end
+
+if rex.reviewing then
+  rex.progress("Loading the changes…\nThe first review downloads a library that compares files.")
+  local loaded, reason = pcall(require, "codediff.core.diff")
+  if not loaded then
+    return rex.notice("The review could not start.\n\n" .. tostring(reason) .. "\n\nClose this tab and try again.")
+  end
 end
 
 -- Neovim ignores folders that were missing when it started, and on the first
@@ -247,6 +266,7 @@ map("<leader>gl", pick("git_log"), "Log")
 map("<leader>gb", function() require("gitsigns").blame_line({ full = true }) end, "Blame line")
 map("<leader>gd", function() require("gitsigns").diffthis() end, "Diff file")
 map("<leader>gp", function() require("gitsigns").preview_hunk() end, "Preview change")
+map("<leader>gv", rex.review, "Review changes")
 map("<leader>gr", function() require("gitsigns").reset_hunk() end, "Revert change")
 map("<leader>ga", function() require("gitsigns").stage_hunk() end, "Stage change")
 map("]h", function() require("gitsigns").nav_hunk("next") end, "Next change")

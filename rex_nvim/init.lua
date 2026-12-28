@@ -55,6 +55,10 @@ end
 local function for_both(color)
   if type(color) ~= "number" or color < 16 then return color end
   if color >= 232 then return { dark = color, light = 487 - color } end
+  -- Text would be hard to read on the exact counterparts of these two, which
+  -- mark changed words. These are the ones of the changed lines, 22 and 52.
+  if color == 28 then return { dark = color, light = 194 } end
+  if color == 88 then return { dark = color, light = 224 } end
   local r, g, b = math.floor((color - 16) / 36), math.floor((color - 16) / 6) % 6, (color - 16) % 6
   local most = math.max(r, g, b)
   local add = 5 - most
@@ -87,7 +91,7 @@ local function show(view, frame)
   local state = frame.state
   if state and not state.layer then
     if state.path ~= view.state.path then view.state.path = state.path end
-    local title = (state.icon and state.icon .. " " or "") .. (state.path:match("[^/]+$") or "Untitled")
+    local title = (state.icon and state.icon .. " " or "") .. (state.label or state.path:match("[^/]+$") or "Untitled")
     if title ~= view.cache.title then
       view.cache.title = title
       view:set_title(title)
@@ -160,8 +164,9 @@ end
 local function run(editor, options)
   local partial = ""
   local proc, err = rex.exec.start({
-    nvim, "--clean", "-i", "NONE", "-l", driver, options.root, options.clean and "clean" or "bundled",
-    options.session_id, editor.id,
+    nvim, "--clean", "-i", "NONE", "-l", driver, options.root,
+    options.review and "review" or options.clean and "clean" or "bundled",
+    options.session_id, editor.id, options.review,
   }, {
     cwd = options.root,
     env = { PATH = rex.exec.login_path() },
@@ -217,11 +222,13 @@ rex.block_type {
     type = "object", required = { "root", "session_id" },
     properties = {
       root = { type = "string" }, session_id = { type = "string" }, clean = { type = "boolean" },
+      review = { type = "string" }, -- JSON, see review.lua
     },
   },
   create = function(self)
     local editor = editor_for(self.id)
     editor.id, editor.session, editor.root = self.id, self.options.session_id, self.options.root
+    editor.review = self.options.review
     self:after(0, function()
       editor.error = supervise(editor, self.options)
       if editor.error then return redraw(editor) end
@@ -291,14 +298,14 @@ rex.block_type {
     end),
     open = {
       description = "Go to a pane that shows this project, and open the file at path in it if given. "
-        .. "Returns nothing if this is another project or no pane shows it.",
+        .. "Returns nothing if this is another project or no pane shows it. With review, the same for a review.",
       args = {
         type = "object", required = { "root" },
-        properties = { root = { type = "string" }, path = { type = "string" } },
+        properties = { root = { type = "string" }, path = { type = "string" }, review = { type = "string" } },
       },
       run = function(self, args)
         local editor = self.cache.editor
-        if editor.root ~= args.root then return {} end
+        if editor.root ~= args.root or not editor.review ~= not args.review then return {} end
         local panes = {}
         for _, view in pairs(editor.views) do
           local state = view.cache.frame and view.cache.frame.state or {}
@@ -308,7 +315,8 @@ rex.block_type {
           -- This fails for a pane that was closed and is only kept for undo.
           if layout.focus(editor.session, view.id) then
             if args.path then send(view, { path = args.path }) end
-            return { view = view.id, tree = editor.tree and editor.tree.id, editor = self.options.editor_id }
+            if args.review then send(view, { review = args.review }) end
+            return { view = view.id, review = editor.review, tree = editor.tree and editor.tree.id, editor = self.options.editor_id }
           end
         end
         return {}

@@ -4,13 +4,13 @@
 local uv = vim.uv
 local dir = vim.fn.fnamemodify(arg[0], ":p:h")
 local screen = dofile(dir .. "/screen.lua")
-local root, clean = arg[1], arg[2] == "clean"
+local root, kind = arg[1], arg[2]
 local input, output = assert(uv.new_pipe(false)), assert(uv.new_pipe(false))
 assert(input:open(0))
 assert(output:open(1))
 
 local daemon = dofile(dir .. "/daemon.lua")
-local editor, failure = daemon.connect(root, clean)
+local editor, failure = daemon.connect(root, kind, arg[5])
 if not editor then
   io.stderr:write(failure)
   os.exit(1)
@@ -302,7 +302,7 @@ editor:read_start(vim.schedule_wrap(function(err, bytes)
   if err or not bytes then
     -- Anything but :qa is a crash. The plugin starts a new bridge, which
     -- starts a new editor, which recovers unsaved text from its swap files.
-    if not ready and not exit_code then io.stderr:write(daemon.failure(root, clean)) end
+    if not ready and not exit_code then io.stderr:write(daemon.failure(root, kind)) end
     exit_code = exit_code or 3
     return
   end
@@ -319,7 +319,7 @@ request("nvim_get_api_info", {}, function(_, info)
   -- For Neovim to find out whether its panes were closed or Rex restarts.
   local info = {
     session = arg[3], editor = arg[4], server = vim.env.REX_SERVER, rex = vim.env.REX_NVIM_REX,
-    clean = arg[2] == "clean",
+    clean = kind == "clean",
   }
   local function connect()
     request("nvim_exec_lua", { "return require('rex_nvim').connect(...)", { channel, info } }, function(err, done)

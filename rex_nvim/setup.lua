@@ -24,15 +24,19 @@ local function version()
   return ("%d-%d"):format(newest, size)
 end
 
+local function ask(ctx, block, method, args)
+  local result, err = rex.call("block.method", {
+    session_id = ctx.session_id, block_id = block, method = method, args = args,
+  })
+  result = result and (result.result or result)
+  return type(result) == "table" and result or nil, err
+end
+
 -- Where the program in the focused pane is. "pwd" would only know what a shell
 -- has reported, and most shells report nothing.
 local function pane_directory(ctx)
-  if not ctx.block_id then return end
-  local result = rex.call("block.method", {
-    session_id = ctx.session_id, block_id = ctx.block_id, method = "process",
-  })
-  result = result and (result.result or result)
-  if type(result) ~= "table" then return end
+  local result = ctx.block_id and ask(ctx, ctx.block_id, "process")
+  if not result then return end
   local processes = { result.foreground }
   for _, process in ipairs(result.ancestors or {}) do processes[#processes + 1] = process end
   for _, process in ipairs(processes) do
@@ -87,15 +91,12 @@ local function switch_app(ctx, view)
 end
 
 -- Go to the tab that already shows the project in this session, if there is one.
-local function reopen(ctx, root, file)
+local function reopen(ctx, root, file, review)
   local result = rex.call("session.list_blocks", { session_id = ctx.session_id })
   for _, block in ipairs(result and result.blocks or {}) do
     if block.flavor == "dev.floatdrop.rex.nvim.view" then
-      local shown = rex.call("block.method", {
-        session_id = ctx.session_id, block_id = block.block_id, method = "open", args = { root = root, path = file },
-      })
-      shown = shown and (shown.result or shown)
-      if type(shown) == "table" and shown.view then return shown end
+      local shown = ask(ctx, block.block_id, "open", { root = root, path = file, review = review })
+      if shown and shown.view then return shown end
     end
   end
 end
@@ -135,6 +136,67 @@ local function share_keys()
   for key in pairs(shared_keys) do rex.bind(key, "editor_key", { key = key }) end
 end
 
+-- Text for a shell would run as commands, and in a multiplexer it could land anywhere.
+local not_agents = {}
+for name in ("sh bash zsh fish dash ksh tcsh nu pwsh login rex tmux screen zellij ssh mosh"):gmatch("%S+") do
+  not_agents[name] = true
+end
+
+-- The process ID and name of the program in a terminal, if it may be an agent.
+local function agent_in(ctx, pane)
+  local result = pane and ask(ctx, pane, "process")
+  local program = result and result.foreground
+  local name = type(program) == "table" and (program.name or ""):match("[^/]*$"):gsub("^%-", "")
+  if name and program.pid and not not_agents[name] then return program.pid, name end
+end
+
+local function git(root, ...)
+  local result, err = rex.exec({ "git", "-C", root, ... }, { env = { PATH = rex.exec.login_path() } })
+  if not result then error("git: " .. tostring(err), 0) end
+  return result.ok and (result.stdout or ""):gsub("%s+$", "") or nil
+end
+
+local function commit(root, name)
+  return name:sub(1, 1) ~= "-" and git(root, "rev-parse", "--verify", "--quiet", name .. "^{commit}")
+end
+
+-- What to compare. Fails with a reason that helps an agent to call again.
+local function range(root, base, target)
+  local name = root:match("[^/]+$") or root
+  for _, given in ipairs({ base or false, target or false }) do
+    if given and not commit(root, given) then error("No such branch or commit in " .. name .. ": " .. given, 0) end
+  end
+  if target == git(root, "rev-parse", "--abbrev-ref", "HEAD") or target == "HEAD" then
+    base, target = base or false, nil
+  end
+  if not base and (target or base == false) then
+    local remote = git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+    for _, candidate in ipairs({ remote or "main", "main", "master" }) do
+      if not base and commit(root, candidate) then base = candidate end
+    end
+    if not base then error("Pass base=BRANCH to compare with. There is no main or master in " .. name, 0) end
+  end
+  if target then
+    if git(root, "diff", "--quiet", base .. "..." .. target) then
+      error(("Nothing to review: %s adds nothing to %s"):format(target, base), 0)
+    end
+    return base, target
+  end
+  local status = git(root, "status", "--porcelain") or ""
+  if not base then
+    if status == "" then
+      error("Nothing to review: everything in " .. name .. " is committed. Pass base=BRANCH to review commits.", 0)
+    end
+    return
+  end
+  local fork = git(root, "merge-base", base, "HEAD")
+  if not fork then error(("%s has no commit in common with %s"):format(name, base), 0) end
+  if status == "" and git(root, "diff", "--quiet", fork) then
+    error(("Nothing to review: %s does not differ from %s"):format(name, base), 0)
+  end
+  return base
+end
+
 return function(options)
   options = options or {}
   if options.keys ~= false then share_keys() end
@@ -142,6 +204,25 @@ return function(options)
     name = "rex.nvim",
     command = { options.nvim or find_nvim(), "--clean", "-i", "NONE", "-l", dir .. "/host.lua", version(), options.rex },
   }
+
+  local flavor = "dev.floatdrop.rex.nvim."
+
+  local function new_tab(ctx, editor_options, label, layout)
+    editor_options.session_id = ctx.session_id
+    local editor, err = rex.session.new_block { flavor = flavor .. "editor", options = editor_options }
+    if not editor then error(err, 0) end
+    local window
+    window, err = rex.session.new_window { window_label = label, layout = layout(editor.block_id) }
+    if not window then
+      rex.call("block.close", { session_id = ctx.session_id, block_id = editor.block_id })
+      error(err, 0)
+    end
+    local view = window.block_ids[#window.block_ids]
+    rex.session.focus_block { block_id = view }
+    switch_app(ctx, view)
+    window.editor = editor.block_id
+    return window
+  end
 
   local function open(ctx, args)
     local path, file = args.root, nil
@@ -167,29 +248,48 @@ return function(options)
       return shown
     end
 
-    local flavor = "dev.floatdrop.rex.nvim."
-    local editor, err = rex.session.new_block {
-      flavor = flavor .. "editor",
-      options = { root = root, session_id = ctx.session_id, clean = args.clean == true },
-    }
-    if not editor then error(err, 0) end
-    local window
-    window, err = rex.session.new_window {
-      window_label = root:match("[^/]+$") or "/",
-      layout = rex.layout.horizontal(0.2,
+    local tab = new_tab(ctx, { root = root, clean = args.clean == true }, root:match("[^/]+$") or "/", function(editor)
+      return rex.layout.horizontal(0.2,
         rex.layout.block {
           flavor = flavor .. "tree",
-          options = { root = root, session_id = ctx.session_id, editor_id = editor.block_id },
+          options = { root = root, session_id = ctx.session_id, editor_id = editor },
         },
-        rex.layout.block { flavor = flavor .. "view", options = { editor_id = editor.block_id, path = file } }),
-    }
-    if not window then
-      rex.call("block.close", { session_id = ctx.session_id, block_id = editor.block_id })
-      error(err, 0)
+        rex.layout.block { flavor = flavor .. "view", options = { editor_id = editor, path = file } })
+    end)
+    return { window_id = tab.window_id, tree = tab.block_ids[1], view = tab.block_ids[2], editor = tab.editor }
+  end
+
+  local function review(ctx, args)
+    local path = args.path and resolve(ctx, args.path) or pane_directory(ctx)
+    local shown = not path and ctx.block_id and ask(ctx, ctx.block_id, "state")
+    if shown then path = shown.root or shown.path ~= "" and shown.path or nil end
+    path = path or rex.fs.home_dir()
+    local info = rex.fs.stat(path)
+    local folder = info and info.kind == "directory" and path or path:match("^(.+)/[^/]+$") or "/"
+    local root = git(folder, "rev-parse", "--show-toplevel")
+    if not root then error("Not a git repository: " .. folder, 0) end
+    root = rex.fs.realpath(root) or root
+
+    local base, target = range(root, args.base, args.target)
+    local pid, agent = agent_in(ctx, ctx.block_id)
+    local request = rex.json.encode({ base = base, target = target, from = { pane = ctx.block_id, pid = pid } })
+    local message = agent and ("The review is open. The comments arrive here as the next message to %s, "
+      .. "once the person finishes. End your turn now and wait for them."):format(agent)
+      or "The review is open. The comments go to the clipboard."
+
+    local open_review = reopen(ctx, root, nil, request)
+    if open_review then
+      local other = rex.json.decode(open_review.review)
+      switch_app(ctx, open_review.view)
+      if other.base ~= base or other.target ~= target then
+        message = "Another review of this project was open already, and is shown instead. " .. message
+      end
+      return { view = open_review.view, message = message }
     end
-    rex.session.focus_block { block_id = window.block_ids[2] }
-    switch_app(ctx, window.block_ids[2])
-    return { window_id = window.window_id, tree = window.block_ids[1], view = window.block_ids[2], editor = editor.block_id }
+    local tab = new_tab(ctx, { root = root, review = request }, "Review " .. (root:match("[^/]+$") or "/"), function(editor)
+      return rex.layout.block { flavor = flavor .. "view", options = { editor_id = editor } }
+    end)
+    return { window_id = tab.window_id, view = tab.block_ids[1], message = message }
   end
 
   rex.action {
@@ -197,16 +297,15 @@ return function(options)
     title = "Ask About Unsaved Changes in rex.nvim",
     description = "rex.nvim runs this when a tab with unsaved changes closes.",
     category = "rex.nvim",
-    args = { root = "string", files = "string", clean = "boolean?" },
+    args = { root = "string", files = "string", clean = "boolean?", review = "boolean?" },
     run = function(ctx, args)
+      local items = {
+        { id = "save", title = "Save", subtitle = args.files },
+        { id = "discard", title = "Discard changes" },
+      }
+      if not args.review then items[3] = { id = "reopen", title = "Reopen the project" } end
       local answer, why = rex.ui.pick {
-        title = "Unsaved changes in " .. (args.root:match("[^/]+$") or "/"),
-        timeout = 600,
-        items = {
-          { id = "save", title = "Save", subtitle = args.files },
-          { id = "discard", title = "Discard changes" },
-          { id = "reopen", title = "Reopen the project" },
-        },
+        title = "Unsaved changes in " .. (args.root:match("[^/]+$") or "/"), timeout = 600, items = items,
       }
       if answer == "reopen" then
         -- The app can undo the close with all panes in place, if it still has them.
@@ -226,5 +325,37 @@ return function(options)
     category = "rex.nvim", keywords = "neovim editor ide",
     args = { root = "string?", path = "string?", clean = "boolean?" },
     run = open,
+  }
+
+  rex.action {
+    name = "review",
+    title = "Review Changes in rex.nvim",
+    description = "Open a tab where a person reviews the changes in a project and comments on them. "
+      .. "Run from a coding agent's pane, it sends the comments to that agent at the end. "
+      .. "path is a folder in the project. base is a branch or commit to compare with, "
+      .. "and target a branch other than the current one. Without them it shows what is not committed.",
+    category = "rex.nvim", keywords = "diff comments agent git",
+    args = { path = "string?", base = "string?", target = "string?" },
+    run = review,
+  }
+
+  rex.action {
+    name = "review_done",
+    title = "Finish a Review in rex.nvim",
+    description = "rex.nvim runs this at the end of a review. It gives the comments to the agent that asked for "
+      .. "them, if it still runs, and goes back to its pane.",
+    category = "rex.nvim",
+    args = { pane = "string", pid = "integer?", text = "string?" },
+    run = function(ctx, args)
+      local sent = false
+      if args.text and args.pid and agent_in(ctx, args.pane) == args.pid then
+        sent = ask(ctx, args.pane, "input", { parts = { { paste = args.text }, { key = "enter" } } }) ~= nil
+      end
+      if sent or not args.pid then
+        rex.call("session.focus_block", { session_id = ctx.session_id, block_id = args.pane })
+        switch_app(ctx, args.pane)
+      end
+      return { sent = sent }
+    end,
   }
 end

@@ -119,6 +119,18 @@ return function(client)
     end, 3000)
   end
 
+  --- Run one of our actions in Rex, for the session and optionally a pane.
+  function M.action(name, args, pane, done, timeout)
+    local _, editor = next(editors)
+    for _, other in pairs(editors) do if live(other.chan) and not other.hidden then editor = other end end
+    local command = {
+      editor.rex, "-S", editor.server, "--autostart=false", "--timeout", timeout or "20s", "do", "-s", editor.session,
+    }
+    if pane then vim.list_extend(command, { "-b", pane }) end
+    vim.list_extend(command, { name, "--json", "--args", "-" })
+    return vim.system(command, { text = true, stdin = vim.json.encode(args) }, done)
+  end
+
   local function ask()
     if job or asked then return end
     local _, editor = next(editors)
@@ -126,11 +138,9 @@ return function(client)
       return info.name ~= "" and fn.fnamemodify(info.name, ":t") or "unnamed file"
     end, unsaved())
     asked = true
-    job = vim.system({
-      editor.rex, "-S", editor.server, "--autostart=false", "--timeout", "11m", "do", "-s", editor.session,
-      "unsaved_changes", "--json", "--args",
-      vim.json.encode({ root = uv.cwd(), files = table.concat(names, ", "), clean = editor.clean }),
-    }, { text = true }, vim.schedule_wrap(function(result)
+    job = M.action("unsaved_changes", {
+      root = uv.cwd(), files = table.concat(names, ", "), clean = editor.clean, review = client.review,
+    }, nil, vim.schedule_wrap(function(result)
       job = nil
       if visible() then return end
       local ok, answer = pcall(vim.json.decode, result.stdout)
@@ -139,7 +149,7 @@ return function(client)
       if answer == "save" then save() end
       if answer == "reopen" then asked = false
       elseif gone then quit() end
-    end))
+    end), "11m")
   end
 
   local function closed()
