@@ -12,6 +12,13 @@ assert(messages:find("Installing plugins", 1, true), "The messages are really th
 assert(not messages:find("[Ee]rror") and not messages:find("E%d+:"), messages)
 T.pass("the bundled configuration starts without errors")
 
+local marks = T.lua([[vim.cmd("normal! yy")
+  return vim.inspect(vim.api.nvim_buf_get_extmarks(0, -1, 0, -1, { details = true }))]])
+assert(marks:find("IncSearch", 1, true), "Copied text lights up: " .. marks)
+messages = T.lua("return vim.fn.execute('messages')")
+assert(not messages:find("deprecated", 1, true), messages)
+T.pass("copied text lights up, without a warning")
+
 T.wait("a Lua icon in the title", function() return T.title(view) == "\u{f08b1} main.lua" end)
 T.ex(view, "edit tool | setfiletype sh")
 T.wait("an icon by file type", function() return T.title(view) == "\u{e691} tool" end)

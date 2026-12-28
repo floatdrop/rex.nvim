@@ -184,7 +184,7 @@ end, "i*:n*")
 on("InsertEnter", function(ev)
   if vim.bo[ev.buf].buftype ~= "" then vim.bo[ev.buf].autocomplete = false end
 end)
-on("TextYankPost", function() vim.hl.on_yank() end)
+on("TextYankPost", function() (vim.hl.hl_op or vim.hl.on_yank)() end) -- hl_op is new in Neovim 0.13
 on("BufReadPost", function(ev)
   local mark = vim.api.nvim_buf_get_mark(ev.buf, '"')
   if mark[1] > 1 and mark[1] <= vim.api.nvim_buf_line_count(ev.buf) then pcall(vim.api.nvim_win_set_cursor, 0, mark) end
