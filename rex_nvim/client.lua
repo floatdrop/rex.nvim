@@ -19,6 +19,18 @@ local function broadcast(event, ...)
   for chan in pairs(bridges) do notify(chan, event, ...) end
 end
 
+-- Text for the panes while there is no editor to show, and text to read before
+-- using it. A bridge may connect later than this, so M.connect repeats them.
+local progress, notice
+function M.progress(text)
+  progress = text
+  broadcast("send", { progress = text })
+end
+function M.notice(text)
+  notice = text
+  broadcast("send", { notice = text })
+end
+
 local function tell(id, data)
   data.id = id
   if views[id] then notify(views[id].chan, "send", data) end
@@ -450,7 +462,11 @@ function M.connect(chan, info)
     if bridges[old] then notify(old, "quit") end
     bridges[old] = nil
   end
-  if vim.v.vim_did_enter == 0 then return false end
+  if notice then notify(chan, "send", { notice = notice }) end
+  if vim.v.vim_did_enter == 0 then
+    if progress then notify(chan, "send", { progress = progress }) end
+    return false
+  end
   notify(chan, "send", { theme = colors })
   vim.defer_fn(prune, 10000)
   return true

@@ -28,7 +28,34 @@ for _, repository in ipairs({
 }) do
   plugins[#plugins + 1] = { src = "https://github.com/" .. repository }
 end
-vim.pack.add(plugins, { confirm = false })
+
+-- The first start downloads them, which takes a while. Show in the pane what
+-- is still missing.
+local downloading, downloaded = {}, 0
+vim.api.nvim_create_autocmd({ "PackChangedPre", "PackChanged" }, { callback = function(ev)
+  if ev.data.kind ~= "install" or vim.v.vim_did_enter == 1 then return end
+  local finished = ev.event == "PackChanged"
+  downloading[ev.data.spec.name] = not finished or nil
+  if finished then downloaded = downloaded + 1 end
+  local names = vim.tbl_keys(downloading)
+  table.sort(names)
+  rex.progress(("Downloading plugins, %d done. Waiting for:\n  %s"):format(downloaded, table.concat(names, "\n  ")))
+end })
+
+-- Git waits forever for a server that stops answering, and for a password
+-- that nobody can type here.
+local git = { GIT_TERMINAL_PROMPT = "0", GIT_HTTP_LOW_SPEED_LIMIT = "1000", GIT_HTTP_LOW_SPEED_TIME = "30" }
+local before = {}
+for name, value in pairs(git) do before[name], vim.env[name] = vim.env[name], value end
+local complete, failure = pcall(vim.pack.add, plugins, { confirm = false })
+for name in pairs(git) do vim.env[name] = before[name] end
+if not complete then
+  rex.notice("rex.nvim could not download its plugins.\n\n"
+    .. (failure:match("fatal: ([^\n]+)") or failure:match("No `git` executable") or failure)
+    .. "\n\nTo try again, close this tab and open the project again."
+    .. "\nPress any key to edit without search, completion and the other extras.")
+  return
+end
 
 require("catppuccin").setup({
   integrations = { flash = true, gitsigns = true, mason = true, mini = { enabled = true }, snacks = { enabled = true }, which_key = true },

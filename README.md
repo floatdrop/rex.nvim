@@ -28,7 +28,7 @@ echo '. ~/.config/rex/rex_nvim/nvim.sh' >> ~/.zshrc   # or ~/.bashrc
 rex config reload
 ```
 
-Open a new Rex terminal, go to a project and type `nvim`. The first start downloads the plugins, which takes a few seconds.
+Open a new Rex terminal, go to a project and type `nvim`. The first start downloads the plugins, which usually takes 10 to 20 seconds. The pane lists what is still missing.
 
 To update, run `git -C ~/.config/rex/rex_nvim pull` and `rex config reload`.
 

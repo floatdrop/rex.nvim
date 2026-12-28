@@ -87,6 +87,10 @@ local function receive(editor, line)
   local frame = rex.json.decode(line)
   if not frame then return end
   if frame.theme then return set_theme(editor, frame.theme) end
+  if frame.progress or frame.notice then
+    editor.progress, editor.notice = frame.progress, frame.notice or editor.notice
+    return redraw(editor)
+  end
   if frame.tree then
     local tree = editor.tree
     if tree and (not frame.id or frame.id == tree.id) then tree.cache.receive(tree, frame) end
@@ -107,6 +111,20 @@ local function receive(editor, line)
     end)
   else
     show(view, frame)
+  end
+end
+
+local function print_text(frame, text)
+  local row, width = 1, math.max(frame.width, 1)
+  for line in (text .. "\n"):gmatch("(.-)\n") do
+    repeat
+      local part = line
+      if #line > width then
+        part = line:sub(1, width):match("^(.*%S)%s") or line:sub(1, width)
+      end
+      if row <= frame.height then frame:print(1, row, part) end
+      line, row = line:sub(#part + 1):gsub("^%s+", ""), row + 1
+    until line == ""
   end
 end
 
@@ -286,6 +304,11 @@ rex.block_type {
     release(editor)
   end,
   key = function(self, event)
+    local editor = self.cache.editor
+    if editor.notice then
+      editor.notice = nil
+      return redraw(editor)
+    end
     send(self, { key = event.key, text = event.text })
   end,
   on = {
@@ -301,14 +324,10 @@ rex.block_type {
       end)
     end
     local data, err = cache.frame, cache.error or cache.editor.error
-    if err or data and data.error then
-      frame:print(1, 1, rex.text.truncate(err or data.error, frame.width))
-      return
-    end
+    if err or data and data.error then return print_text(frame, err or data.error) end
+    if cache.editor.notice then return print_text(frame, cache.editor.notice) end
     if not data then
-      frame:print(1, 1, "Starting Neovim…")
-      frame:print(1, 2, "The first start downloads its plugins.")
-      return
+      return print_text(frame, cache.editor.progress or "Starting Neovim…\nThe first start downloads its plugins.")
     end
     for row, runs in ipairs(data.lines) do
       if row > frame.height then break end
