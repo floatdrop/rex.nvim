@@ -30,13 +30,15 @@ local function split(id)
   local function find(node, above)
     if type(node) ~= "table" then return end
     if node.block_id == id then parent = parent or above end
-    for _, child in pairs(node) do find(child, node) end
+    -- "blocks" lists the same panes again, without their places.
+    for key, child in pairs(node) do if key ~= "blocks" then find(child, node) end end
   end
   find(T.view())
   return vim.json.encode(parent)
 end
 
 local outline = open(view)
+T.equal(T.title(outline), "\u{eb5b} Outline", "The title of the outline")
 shows(outline, "Guide|  Install|    Linux|  Use|    Linux")
 assert(T.focused() == outline, "The outline has the focus")
 T.pass("headings of a Markdown file, without a language server")

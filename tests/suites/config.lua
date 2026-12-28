@@ -12,6 +12,13 @@ assert(messages:find("Installing plugins", 1, true), "The messages are really th
 assert(not messages:find("[Ee]rror") and not messages:find("E%d+:"), messages)
 T.pass("the bundled configuration starts without errors")
 
+T.wait("a Lua icon in the title", function() return T.title(view) == "\u{f08b1} main.lua" end)
+T.ex(view, "edit tool | setfiletype sh")
+T.wait("an icon by file type", function() return T.title(view) == "\u{e691} tool" end)
+T.ex(view, "edit main.lua")
+T.wait("the Lua icon again", function() return T.title(view) == "\u{f08b1} main.lua" end)
+T.pass("titles show the icon of the file")
+
 -- Rex draws a number in its theme. The capture shows which number it uses.
 local function html(id) return T.cli("capture", "-s", T.sid, "-b", id or view, "--format=html") end
 local function uses(number, id)

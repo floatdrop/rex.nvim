@@ -188,6 +188,7 @@ end
 
 function T.resize(id, columns, rows) T.call(id, "resize", { columns = columns, rows = rows }) end
 function T.state(id) return T.call(id, "state") end
+function T.title(id) return T.call(id, "title").title end
 function T.screen(id) return T.cli("capture", "-s", T.sid, "-b", id, "--trim") end
 function T.key(id, ...) for _, key in ipairs({ ... }) do T.cli("send-key", "-s", T.sid, "-b", id, key) end end
 function T.type(id, text) T.cli("send", "-s", T.sid, "-b", id, "--", text) end

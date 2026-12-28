@@ -15,6 +15,7 @@ local function read(path) return uv.fs_stat(T.root .. "/" .. path) and vim.fn.re
 uv = vim.uv
 local tab = T.open()
 local tree, view = tab.tree, tab.view
+T.equal(T.title(tree), "\u{f024b} " .. vim.fs.basename(T.root), "The title of the tree")
 local function find(path)
   for i, row in ipairs(T.state(tree).rows) do
     if row.path == T.root .. "/" .. path then return i - 1, row end
@@ -38,6 +39,7 @@ select_row("notes.txt")
 T.key(tree, "enter")
 T.wait("the file in the active pane", function() return T.state(view).path == T.root .. "/notes.txt" end)
 T.equal(#T.blocks("nvim.view"), 1, "Opening a file uses the active pane")
+T.wait("its title, without mini.icons", function() return T.title(view) == "notes.txt" end)
 T.focus(tree)
 T.key(tree, "v")
 T.new_block("nvim.view", { view })

@@ -117,6 +117,15 @@ local function status(win, buf, is_active)
   return { left = left, right = right, bg = c.status, insert = c.insert }
 end
 
+-- The icon for the title of a pane, if the configuration has mini.icons.
+local function icon(buf)
+  local icons = package.loaded["mini.icons"]
+  if not icons then return end
+  local text, _, unknown = icons.get("file", api.nvim_buf_get_name(buf))
+  if unknown then text = icons.get("filetype", vim.bo[buf].filetype) end
+  return text
+end
+
 -- Publishing -----------------------------------------------------------------
 
 local changed
@@ -134,6 +143,7 @@ local function publish()
         cursor = api.nvim_win_get_cursor(view.win), modified = vim.bo[buf].modified,
         active = active == id, buftype = vim.bo[buf].buftype, filetype = vim.bo[buf].filetype,
         mode = api.nvim_get_mode().mode, layer = view.layer and true or nil,
+        icon = not view.layer and icon(buf) or nil,
         base = active == id and win ~= base and normal(win) or nil,
         status = not view.layer and status(view.win, buf, active == id) or nil,
       }

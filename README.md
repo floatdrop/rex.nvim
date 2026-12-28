@@ -7,7 +7,7 @@ An IDE that runs inside [Rex](https://www.superlogical.com/rex/). Neovim edits t
 - **Every split is a Rex pane.** `:vsplit`, `:help` and `:tabedit` open Rex panes and tabs, also when a plugin calls them.
 - **Files move by drag and drop.** Drop files on the tree to copy them in, or drag them inside the tree to move them.
 - **Restarts lose nothing.** Unsaved text and undo history survive a restart of the plugin or the Rex server.
-- **It looks like Rex.** Colors come from your Rex theme and change with it, also between light and dark.
+- **It looks like Rex.** Colors come from your Rex theme and change with it, also between light and dark. Titles of panes show an icon for the type of file.
 - **It comes configured.** Search, completion, language servers, formatting and git work right away. Your own `~/.config/nvim` is neither read nor changed.
 
 | Search in the project | Git with lazygit |

@@ -145,6 +145,7 @@ return function(plugin)
       outline.editor.outline = self
       outline.rows, outline.folded, outline.first, outline.row = {}, {}, 1, 1
       outline.receive, outline.follow, outline.watch = receive, follow, watch
+      self:set_title("\238\173\155 Outline") -- U+EB5B, the symbol of a class
       watch(self)
     end,
     close = function(self)

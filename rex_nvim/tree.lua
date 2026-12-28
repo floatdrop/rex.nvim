@@ -323,6 +323,7 @@ return function(plugin)
       tree.rows, tree.first, tree.row, tree.git, tree.expanded, tree.trace = {}, 1, 1, {}, {}, {}
       tree.receive, tree.follow, tree.watch = receive, reveal, watch
       for _, path in ipairs(self.state.expanded or {}) do tree.expanded[path] = true end
+      self:set_title("\243\176\137\139 " .. name_of(self.options.root)) -- U+F024B, a folder
       build(self, self.state.selected)
     end,
     close = function(self)

@@ -86,9 +86,11 @@ end
 local function show(view, frame)
   local state = frame.state
   if state and not state.layer then
-    if state.path ~= view.state.path then
-      view.state.path = state.path
-      view:set_title(state.path:match("[^/]+$") or "Untitled")
+    if state.path ~= view.state.path then view.state.path = state.path end
+    local title = (state.icon and state.icon .. " " or "") .. (state.path:match("[^/]+$") or "Untitled")
+    if title ~= view.cache.title then
+      view.cache.title = title
+      view:set_title(title)
     end
     view.state.cursor = state.cursor
     local editor = view.cache.editor
