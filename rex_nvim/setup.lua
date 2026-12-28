@@ -1,0 +1,88 @@
+-- In Rex's init.lua: require("rex_nvim.setup")()
+-- Options: nvim = "/absolute/path/to/nvim", rex = "/absolute/path/to/rex".
+local dir = rex.fs.script_dir()
+
+local function find_nvim()
+  for _, path in ipairs({
+    "/opt/homebrew/bin/nvim", "/usr/local/bin/nvim", rex.fs.home_dir() .. "/.local/bin/nvim",
+    "/usr/bin/nvim", "/snap/bin/nvim", "/run/current-system/sw/bin/nvim",
+  }) do
+    if rex.fs.exists(path) then return path end
+  end
+  error("rex.nvim: Neovim not found. Pass its path: require('rex_nvim.setup') { nvim = '/path/to/nvim' }", 0)
+end
+
+-- Where the program in the focused pane is. "pwd" would only know what a shell
+-- has reported, and most shells report nothing.
+local function pane_directory(ctx)
+  if not ctx.block_id then return end
+  local result = rex.call("block.method", {
+    session_id = ctx.session_id, block_id = ctx.block_id, method = "process",
+  })
+  result = result and (result.result or result)
+  if type(result) ~= "table" then return end
+  local processes = { result.foreground }
+  for _, process in ipairs(result.ancestors or {}) do processes[#processes + 1] = process end
+  for _, process in ipairs(processes) do
+    if type(process) == "table" and process.cwd then return process.cwd end
+  end
+end
+
+-- The nearest folder with a .git, or the folder itself.
+local function project(path)
+  local folder = path
+  while folder and folder ~= "" do
+    if rex.fs.exists(folder .. "/.git") then return folder end
+    folder = folder:match("^(.+)/[^/]+$")
+  end
+  return path
+end
+
+return function(options)
+  options = options or {}
+  rex.plugin {
+    name = "rex.nvim",
+    command = { options.nvim or find_nvim(), "--clean", "-i", "NONE", "-l", dir .. "/host.lua", options.rex },
+  }
+
+  rex.action {
+    name = "open_project",
+    title = "Open Project in rex.nvim",
+    description = "Open a tab with the project tree and editor. Reconnects if the project is still running.",
+    category = "rex.nvim", keywords = "neovim editor ide",
+    args = { root = "string?", clean = "boolean?" },
+    run = function(ctx, args)
+      local path = args.root
+      if not path then
+        path = pane_directory(ctx)
+        path = path and project(path) or rex.fs.home_dir()
+      end
+      local root = rex.fs.realpath(path)
+      local info = root and rex.fs.stat(root)
+      if not info or info.kind ~= "directory" then error("Not a directory: " .. path, 0) end
+
+      local flavor = "dev.floatdrop.rex.nvim."
+      local editor, err = rex.session.new_block {
+        flavor = flavor .. "editor",
+        options = { root = root, session_id = ctx.session_id, clean = args.clean == true },
+      }
+      if not editor then error(err, 0) end
+      local window
+      window, err = rex.session.new_window {
+        window_label = root:match("[^/]+$") or "/",
+        layout = rex.layout.horizontal(0.2,
+          rex.layout.block {
+            flavor = flavor .. "tree",
+            options = { root = root, session_id = ctx.session_id, editor_id = editor.block_id },
+          },
+          rex.layout.block { flavor = flavor .. "view", options = { editor_id = editor.block_id } }),
+      }
+      if not window then
+        rex.call("block.close", { session_id = ctx.session_id, block_id = editor.block_id })
+        error(err, 0)
+      end
+      rex.session.focus_block { block_id = window.block_ids[2] }
+      return { window_id = window.window_id, tree = window.block_ids[1], view = window.block_ids[2], editor = editor.block_id }
+    end,
+  }
+end

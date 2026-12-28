@@ -1,0 +1,272 @@
+-- The editor configuration that ships with rex.nvim. It leaves out what Rex
+-- does itself: file tree, tab bar, window layout, terminals and sessions.
+-- Your own settings and plugins go in ~/.config/rex.nvim/init.lua, which runs last.
+local rex = require("rex_nvim")
+vim.g.mapleader, vim.g.maplocalleader = " ", "\\"
+
+local options = {
+  autocomplete = true, completeopt = "menuone,noselect,popup,fuzzy", pumheight = 12, pumborder = "rounded",
+  clipboard = "unnamedplus", confirm = true, cursorline = true, expandtab = true, shiftwidth = 2, tabstop = 2,
+  foldlevel = 99, grepprg = "rg --vimgrep", ignorecase = true, smartcase = true, inccommand = "nosplit",
+  linebreak = true, list = true, number = true, relativenumber = true, scrolloff = 4, sidescrolloff = 8,
+  signcolumn = "yes", smartindent = true, splitbelow = true, splitright = true, termguicolors = true,
+  timeoutlen = 300, undofile = true, undolevels = 10000, updatetime = 200, winborder = "rounded", wrap = false,
+}
+for name, value in pairs(options) do vim.o[name] = value end
+vim.opt.listchars = { tab = "  ", trail = "·", nbsp = "␣" }
+vim.opt.shortmess:append("WIcCs")
+
+-- Plugins ---------------------------------------------------------------------
+
+local plugins = {
+  { src = "https://github.com/catppuccin/nvim", name = "catppuccin" },
+}
+for _, repository in ipairs({
+  "folke/snacks.nvim", "folke/which-key.nvim", "folke/flash.nvim", "nvim-mini/mini.nvim",
+  "neovim/nvim-lspconfig", "mason-org/mason.nvim", "nvim-treesitter/nvim-treesitter",
+  "stevearc/conform.nvim", "mfussenegger/nvim-lint", "lewis6991/gitsigns.nvim",
+}) do
+  plugins[#plugins + 1] = { src = "https://github.com/" .. repository }
+end
+vim.pack.add(plugins, { confirm = false })
+
+require("catppuccin").setup({
+  integrations = { flash = true, gitsigns = true, mason = true, mini = { enabled = true }, snacks = { enabled = true }, which_key = true },
+  lsp_styles = { underlines = { errors = { "undercurl" }, warnings = { "undercurl" }, hints = { "undercurl" }, information = { "undercurl" } } },
+})
+vim.cmd.colorscheme("catppuccin-mocha")
+
+require("mini.icons").setup()
+require("mini.ai").setup()
+require("mini.pairs").setup()
+require("mini.surround").setup({ mappings = {
+  add = "gsa", delete = "gsd", find = "gsf", find_left = "gsF", highlight = "gsh", replace = "gsr", update_n_lines = "gsn",
+} })
+require("flash").setup()
+require("gitsigns").setup()
+require("which-key").setup({ preset = "helix", spec = {
+  { "<leader>b", group = "buffer" }, { "<leader>c", group = "code" }, { "<leader>f", group = "find" },
+  { "<leader>g", group = "git" }, { "<leader>s", group = "search" }, { "<leader>r", group = "run" },
+  { "<leader>w", group = "pane" }, { "gs", group = "surround" },
+} })
+require("mason").setup()
+require("snacks").setup({
+  notifier = { enabled = true }, input = { enabled = true }, bigfile = { enabled = true },
+  picker = {
+    enabled = true, ui_select = true,
+    -- Pickers get a floating Rex pane of their own, so they can fill it.
+    layout = { preset = "default", fullscreen = true },
+  },
+})
+
+-- Languages -------------------------------------------------------------------
+
+-- Servers start when they are on PATH or installed with :Mason.
+local servers = {
+  "bashls", "clangd", "cssls", "gopls", "html", "jsonls", "lua_ls", "marksman", "pyright", "ruff",
+  "rust_analyzer", "tailwindcss", "ts_ls", "yamlls", "zls",
+}
+vim.lsp.config("lua_ls", { settings = { Lua = {
+  runtime = { version = "LuaJIT" }, diagnostics = { globals = { "vim", "rex" } }, workspace = { checkThirdParty = false },
+} } })
+for _, name in ipairs(servers) do
+  local config = vim.lsp.config[name]
+  local command = config and config.cmd
+  if type(command) ~= "table" or vim.fn.executable(command[1]) == 1 then vim.lsp.enable(name) end
+end
+vim.diagnostic.config({
+  severity_sort = true, virtual_text = { spacing = 4, prefix = "●" }, float = { source = true },
+  signs = { text = { "✗", "▲", "●", "●" } },
+})
+
+require("conform").setup({
+  formatters_by_ft = {
+    go = { "goimports", "gofmt", stop_after_first = true }, lua = { "stylua" }, python = { "ruff_format" },
+    rust = { "rustfmt" }, sh = { "shfmt" }, zig = { "zigfmt" },
+    javascript = { "prettier" }, typescript = { "prettier" }, typescriptreact = { "prettier" },
+    css = { "prettier" }, html = { "prettier" }, json = { "prettier" }, markdown = { "prettier" }, yaml = { "prettier" },
+  },
+  format_on_save = function()
+    if vim.g.autoformat ~= false then return { timeout_ms = 2000, lsp_format = "fallback" } end
+  end,
+})
+
+local lint = require("lint")
+lint.linters_by_ft = { sh = { "shellcheck" }, markdown = { "markdownlint-cli2" }, dockerfile = { "hadolint" } }
+
+local group = vim.api.nvim_create_augroup("RexConfig", { clear = true })
+local function on(event, callback, pattern)
+  vim.api.nvim_create_autocmd(event, { group = group, callback = callback, pattern = pattern })
+end
+
+on({ "BufWritePost", "BufReadPost" }, function()
+  local names = vim.tbl_filter(function(name)
+    local linter = lint.linters[name]
+    linter = type(linter) == "function" and linter() or linter
+    local command = linter and linter.cmd
+    return type(command) == "string" and vim.fn.executable(command) == 1
+  end, lint.linters_by_ft[vim.bo.filetype] or {})
+  if #names > 0 then lint.try_lint(names) end
+end)
+
+-- Highlight with tree-sitter, fetching a parser the first time it is needed.
+local requested = {}
+on("FileType", function(ev)
+  if vim.bo[ev.buf].buftype ~= "" or pcall(vim.treesitter.start, ev.buf) then return end
+  local language = vim.treesitter.language.get_lang(ev.match)
+  if not language or requested[language] or vim.fn.executable("tree-sitter") == 0 then return end
+  local parsers = require("nvim-treesitter")
+  if not vim.tbl_contains(parsers.get_available(), language) then return end
+  requested[language] = true
+  parsers.install(language):await(vim.schedule_wrap(function()
+    if vim.api.nvim_buf_is_valid(ev.buf) then pcall(vim.treesitter.start, ev.buf) end
+  end))
+end)
+on("PackChanged", function(ev)
+  if ev.data.spec.name == "nvim-treesitter" and ev.data.kind == "update" then vim.cmd("TSUpdate") end
+end)
+-- Diagnostics that arrive during insert mode wait for InsertLeave in their own
+-- buffer. For a file that is not the one being typed in, that may never come.
+local waiting = {}
+on("DiagnosticChanged", function(ev)
+  if vim.api.nvim_get_mode().mode:match("^i") and ev.buf ~= vim.api.nvim_get_current_buf() then waiting[ev.buf] = true end
+end)
+on("ModeChanged", function()
+  local buffers = waiting
+  waiting = {}
+  vim.schedule(function()
+    for buf in pairs(buffers) do
+      if vim.api.nvim_buf_is_loaded(buf) then vim.diagnostic.show(nil, buf) end
+    end
+  end)
+end, "i*:n*")
+-- Completing words is for files, not for the search box of a picker.
+on("InsertEnter", function(ev)
+  if vim.bo[ev.buf].buftype ~= "" then vim.bo[ev.buf].autocomplete = false end
+end)
+on("TextYankPost", function() vim.hl.on_yank() end)
+on("BufReadPost", function(ev)
+  local mark = vim.api.nvim_buf_get_mark(ev.buf, '"')
+  if mark[1] > 1 and mark[1] <= vim.api.nvim_buf_line_count(ev.buf) then pcall(vim.api.nvim_win_set_cursor, 0, mark) end
+end)
+on("LspAttach", function(ev)
+  local client = vim.lsp.get_client_by_id(ev.data.client_id)
+  if client and client:supports_method("textDocument/completion") then
+    vim.lsp.completion.enable(true, client.id, ev.buf, { autotrigger = true })
+  end
+end)
+
+-- Keys ------------------------------------------------------------------------
+
+local function map(keys, action, description, mode)
+  for _, key in ipairs(type(keys) == "table" and keys or { keys }) do
+    vim.keymap.set(mode or "n", key, action, { desc = description, silent = true })
+  end
+end
+local function pick(source, options_for)
+  return function()
+    local settings = options_for and options_for() or {}
+    rex.layer(function() Snacks.picker.pick(source, settings) end)
+  end
+end
+
+map({ "<leader><space>", "<leader>ff", "<D-p>" }, pick("files"), "Find file")
+map({ "<leader>/", "<leader>sg", "<D-S-f>" }, pick("grep"), "Search in project")
+map({ "<leader>,", "<leader>fb" }, pick("buffers"), "Open buffers")
+map("<leader>fr", pick("recent"), "Recent files")
+map("<leader>fc", pick("files", function() return { cwd = vim.fn.stdpath("config") } end), "Config files")
+map("<leader>ss", pick("lsp_symbols"), "Symbols in file")
+map("<leader>sS", pick("lsp_workspace_symbols"), "Symbols in project")
+map("<leader>sd", pick("diagnostics"), "Problems")
+map("<leader>sk", pick("keymaps"), "Keys")
+map("<leader>sh", pick("help"), "Help")
+map("<leader>su", pick("undo"), "Undo history")
+map("<leader>sR", pick("resume"), "Resume last search")
+map("<leader>sw", function()
+  local word = vim.fn.expand("<cword>")
+  rex.layer(function() Snacks.picker.grep_word({ search = word }) end)
+end, "Search word")
+map({ "<D-S-p>", "<leader>:" }, pick("commands"), "Commands")
+
+map("gd", vim.lsp.buf.definition, "Go to definition")
+map("gD", vim.lsp.buf.declaration, "Go to declaration")
+map("gy", vim.lsp.buf.type_definition, "Go to type")
+map("gr", vim.lsp.buf.references, "References")
+map("gI", vim.lsp.buf.implementation, "Implementations")
+for _, key in ipairs({ "grr", "gra", "grn", "gri", "grt", "grx" }) do pcall(vim.keymap.del, "n", key) end
+map("<leader>ca", vim.lsp.buf.code_action, "Code action", { "n", "x" })
+map("<leader>cr", vim.lsp.buf.rename, "Rename symbol")
+map("<leader>cd", vim.diagnostic.open_float, "Line diagnostics")
+map("<leader>cf", function() require("conform").format({ lsp_format = "fallback" }) end, "Format", { "n", "x" })
+map("<leader>cm", "<cmd>Mason<cr>", "Install tools")
+
+map("<leader>gg", function() rex.terminal({ "lazygit" }, { kind = "layer" }) end, "Lazygit")
+map("<leader>gs", pick("git_status"), "Changed files")
+map("<leader>gl", pick("git_log"), "Log")
+map("<leader>gb", function() require("gitsigns").blame_line({ full = true }) end, "Blame line")
+map("<leader>gd", function() require("gitsigns").diffthis() end, "Diff file")
+map("<leader>gp", function() require("gitsigns").preview_hunk() end, "Preview change")
+map("<leader>gr", function() require("gitsigns").reset_hunk() end, "Revert change")
+map("<leader>ga", function() require("gitsigns").stage_hunk() end, "Stage change")
+map("]h", function() require("gitsigns").nav_hunk("next") end, "Next change")
+map("[h", function() require("gitsigns").nav_hunk("prev") end, "Previous change")
+
+map({ "s" }, function() require("flash").jump() end, "Jump", { "n", "x", "o" })
+map({ "S" }, function() require("flash").treesitter() end, "Select syntax node", { "n", "x", "o" })
+map({ "<S-l>", "]b" }, "<cmd>bnext<cr>", "Next buffer")
+map({ "<S-h>", "[b" }, "<cmd>bprevious<cr>", "Previous buffer")
+map("<leader>bd", function() Snacks.bufdelete() end, "Close buffer")
+map("<esc>", "<cmd>nohlsearch<cr><esc>", "Clear search")
+map("<D-s>", "<cmd>write<cr>", "Save", { "n", "i", "x" })
+map("<D-z>", "<cmd>undo<cr>", "Undo", { "n", "i" })
+map("<D-S-z>", "<cmd>redo<cr>", "Redo", { "n", "i" })
+vim.keymap.set("n", "<D-/>", "gcc", { remap = true, desc = "Comment line" })
+vim.keymap.set("x", "<D-/>", "gc", { remap = true, desc = "Comment selection" })
+map("q:", "<nop>", "")
+
+-- Panes. Moving goes through Rex, so it also reaches the tree and terminals.
+for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
+  map({ "<C-" .. key .. ">", "<C-w>" .. key }, function() rex.navigate(direction) end, "Pane " .. direction)
+end
+map({ "<leader>e", "<leader>fe" }, rex.tree, "Project tree")
+map({ "<leader>wv", "<leader>|" }, function() rex.open("right") end, "Split right")
+map({ "<leader>ws", "<leader>-" }, function() rex.open("below") end, "Split below")
+map("<leader>wt", function() rex.open("tab") end, "Open in a tab")
+map({ "<leader>wz", "<leader>wm" }, rex.zoom, "Zoom")
+map("<leader>wd", "<cmd>close<cr>", "Close")
+map({ "<leader>rt", "<C-/>" }, function() rex.terminal() end, "Terminal")
+
+-- Tests run in a Rex terminal: they keep going if the editor stops, and their
+-- output is a pane like any other. Set vim.g.rex_test to use another command.
+local tests = {
+  { "build.zig", { "zig", "build", "test" } }, { "go.mod", { "go", "test", "./..." } },
+  { "Cargo.toml", { "cargo", "test" } }, { "package.json", { "npm", "test" } },
+  { "pyproject.toml", { "pytest" } }, { "Makefile", { "make", "test" } },
+}
+map("<leader>rr", function()
+  local command, folder = vim.g.rex_test, nil
+  local file = vim.api.nvim_buf_get_name(0)
+  for _, entry in ipairs(tests) do
+    local marker = not command and vim.fs.find(entry[1], { upward = true, path = file ~= "" and vim.fs.dirname(file) or vim.uv.cwd() })[1]
+    if marker then command, folder = entry[2], vim.fs.dirname(marker) end
+  end
+  if not command then return vim.notify("No test command found. Set vim.g.rex_test.", vim.log.levels.WARN) end
+  if type(command) == "string" then command = { vim.o.shell, "-c", command } end
+  rex.terminal(command, { cwd = folder, label = "Tests", keep = true })
+end, "Run tests")
+
+-- A tree-sitter CLI builds the parsers. Mason has one for hosts without it.
+vim.schedule(function()
+  if vim.fn.executable("tree-sitter") == 1 then return end
+  local registry = require("mason-registry")
+  registry.refresh(function()
+    local ok, package = pcall(registry.get_package, "tree-sitter-cli")
+    if ok and not package:is_installed() and not package:is_installing() then package:install() end
+  end)
+end)
+
+local user = vim.fn.stdpath("config") .. "/init.lua"
+if vim.uv.fs_stat(user) then
+  local ok, err = pcall(dofile, user)
+  if not ok then vim.schedule(function() vim.notify(err, vim.log.levels.ERROR, { title = user }) end) end
+end

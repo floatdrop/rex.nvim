@@ -1,4 +1,6 @@
 local layout = {}
+local prefix = "dev.floatdrop.rex.nvim."
+local tree_share = 0.2
 
 -- A long-lived plugin connection owns the panes it creates. Transfer size
 -- negotiation to the displaying client as soon as the layout is ready.
@@ -13,22 +15,40 @@ function layout.focus(session, id)
   return rex.call("session.focus_block", { session_id = session, block_id = id })
 end
 
-function layout.open(session, editor_id, anchor, request)
-  local block = rex.layout.block {
-    flavor = "dev.floatdrop.rex.nvim.view",
+local function block_for(editor_id, request)
+  local terminal = request.terminal
+  if terminal then
+    return rex.layout.block {
+      flavor = "com.superlogical.terminal.shell",
+      options = {
+        command = terminal.command, cwd = terminal.cwd,
+        exit = terminal.keep and { on_completion = false } or nil,
+      },
+    }
+  end
+  return rex.layout.block {
+    flavor = prefix .. "view",
     options = {
-      editor_id = editor_id, primary = request.primary,
-      path = request.path, buffer = request.buffer,
+      editor_id = editor_id, path = request.path, cursor = request.cursor, pid = request.pid,
+      buffer = request.buffer, window = request.window, token = request.token,
     },
   }
+end
+
+function layout.open(session, editor_id, anchor, request)
+  local block = request.block or block_for(editor_id, request)
   if request.kind == "tab" then
-    local name = (request.path or ""):match("[^/]+$") or "Neovim"
+    local name = request.label or (request.path or ""):match("[^/]+$") or "Editor"
     return create(session, "session.new_window", {
-      layout = block, window_label = rex.text.truncate(name:gsub("%c", "?"), 80),
+      layout = block, window_label = rex.text.truncate((name:gsub("%c", "?")), 80),
+    })
+  elseif request.kind == "layer" then
+    return create(session, "session.new_layer", {
+      layout = block, focus = true, bounds = { x = 0.08, y = 0.08, w = 0.84, h = 0.84 },
     })
   end
   return create(session, "session.new_split", {
-    anchor_id = anchor, layout = block, focus = true, side = "after",
+    anchor_id = anchor, layout = block, focus = true, side = request.before and "before" or "after",
     direction = request.kind == "below" and "vertical" or "horizontal", ratio = request.ratio or 0.5,
   })
 end
@@ -36,15 +56,18 @@ end
 function layout.from_view(view, request)
   local editor = view.cache.editor
   local session, id = editor.session, view.options.editor_id
-  if request.kind ~= "tree" then
+  if request.kind == "navigate" then
+    return rex.call("session.focus_direction", { session_id = session, direction = request.direction })
+  elseif request.kind == "zoom" then
+    return rex.call("session.zoom_block", { session_id = session, block_id = view.id })
+  elseif request.kind ~= "tree" then
     return layout.open(session, id, view.id, request)
   end
   if editor.tree then return layout.focus(session, editor.tree.id) end
-  return create(session, "session.new_split", {
-    anchor_id = view.id, direction = "horizontal", side = "before", focus = true, ratio = 0.23,
-    layout = rex.layout.block {
-      flavor = "dev.floatdrop.rex.nvim.tree",
-      options = { root = editor.root, editor_id = id, session_id = session },
+  return layout.open(session, id, view.id, {
+    before = true, ratio = tree_share,
+    block = rex.layout.block {
+      flavor = prefix .. "tree", options = { root = editor.root, editor_id = id, session_id = session },
     },
   })
 end

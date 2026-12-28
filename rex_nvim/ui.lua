@@ -1,14 +1,21 @@
--- Small UI client, run with nvim -l for its libuv and MessagePack libraries.
--- The editor is a separate, ordinary nvim --embed with the user's config.
+-- Bridge between a project's Neovim and its Rex blocks, run with nvim -l for
+-- libuv and MessagePack. It holds no state worth keeping: when it goes away,
+-- the editor stays, and the next bridge picks up the same windows.
 local uv = vim.uv
 local dir = vim.fn.fnamemodify(arg[0], ":p:h")
 local screen = dofile(dir .. "/screen.lua")
-local input = assert(uv.new_pipe(false))
-local output = assert(uv.new_pipe(false))
+local root, clean = arg[1], arg[2] == "clean"
+local input, output = assert(uv.new_pipe(false)), assert(uv.new_pipe(false))
 assert(input:open(0))
 assert(output:open(1))
 
-local child, exit_code, ready, focused
+local editor, failure = dofile(dir .. "/daemon.lua").connect(root, clean)
+if not editor then
+  io.stderr:write(failure)
+  os.exit(1)
+end
+
+local exit_code, ready, focused, busy, detached, channel
 local views, pending, replies = {}, {}, {}
 local request_id = 0
 
@@ -17,13 +24,13 @@ local function send(data)
 end
 
 local function notify(method, ...)
-  child:write(vim.mpack.encode({ 2, method, { ... } }))
+  editor:write(vim.mpack.encode({ 2, method, { ... } }))
 end
 
 local function request(method, args, reply)
   request_id = request_id + 1
   replies[request_id] = reply
-  child:write(vim.mpack.encode({ 0, request_id, method, args }))
+  editor:write(vim.mpack.encode({ 0, request_id, method, args }))
 end
 
 local function render()
@@ -39,26 +46,56 @@ local function render()
   end
 end
 
+-- Give the last row back to the status line once a message has been read.
+local fade, shown = assert(uv.new_timer()), nil
+local function fade_message()
+  local text = screen.message()
+  if text == shown then return end
+  shown = text
+  fade:stop()
+  if not text then return end
+  fade:start(4000, 0, vim.schedule_wrap(function()
+    request("nvim_exec_lua", { "require('rex_nvim').clear_message()", {} })
+  end))
+end
+
 local scheduled = false
 local function changed()
   if scheduled then return end
   scheduled = true
   vim.defer_fn(function()
     scheduled = false
+    fade_message()
     render()
-  end, 8)
+  end, 4)
 end
 
-local special = {
+-- Floats, messages and the command line are laid out on Neovim's global
+-- screen. Keeping it the size of the focused pane makes them fit that pane.
+local global = {}
+local function fit(view)
+  if not view or global.width == view.width and global.height == view.height then return end
+  global.width, global.height = view.width, view.height
+  notify("nvim_ui_try_resize", view.width, view.height)
+end
+
+local names = {
   enter = "CR", backspace = "BS", delete = "Del", page_up = "PageUp", page_down = "PageDown",
+  escape = "Esc", ["<"] = "lt",
 }
+local modifiers = { ctrl = "C", shift = "S", alt = "M", super = "D", cmd = "D" }
 local function feed(req)
   if req.text and req.text ~= "" then
     notify("nvim_input", (req.text:gsub("<", "<LT>")))
-  else
-    local key = special[req.key] or req.key:gsub("ctrl%+", "C-"):gsub("shift%+", "S-"):gsub("alt%+", "M-")
-    notify("nvim_input", "<" .. key .. ">")
+    return
   end
+  local prefix, key = "", req.key
+  while true do
+    local modifier, rest = key:match("^(%a+)%+(.+)$")
+    if not modifiers[modifier] then break end
+    prefix, key = prefix .. modifiers[modifier] .. "-", rest
+  end
+  notify("nvim_input", "<" .. prefix .. (names[key] or key) .. ">")
 end
 
 local function mouse(view, event)
@@ -103,110 +140,127 @@ local function dispatch(req, view)
   end
 end
 
-local function prepare(req)
-  if req.attach then
-    views[req.id] = { primary = req.primary, width = 80, height = 24 }
-  end
-  local view = views[req.id]
-  if not view then return end
-  if req.width or req.attach then
-    view.width = req.width or view.width
-    view.height = req.height or view.height
-    if view.primary then
-      notify("nvim_ui_try_resize", view.width, view.height)
-      if not req.attach then return end
-    else
-      req.width, req.height = view.width, math.max(1, view.height - 1)
-    end
-  elseif req.close then
-    views[req.id] = nil
-    req.primary = view.primary
-  elseif req.path and req.at and view.state then
-    local _, _, _, target = screen.hit(view, req.at.x, req.at.y)
-    req.target = target
-  end
-  return view
+local function call(req, reply)
+  request("nvim_exec_lua", { "return require('rex_nvim').request(...)", { channel, req } }, reply)
 end
 
 -- Neovim treats input as fast RPCs. Wait for a window change to complete
--- before sending the keys that belong to it, including during startup.
-local busy
+-- before sending the keys that belong to it.
 local function drain()
-  if not ready or busy then return end
-  while #pending > 0 do
+  while ready and not busy and #pending > 0 do
     local req = table.remove(pending, 1)
-    local view = prepare(req)
+    if req.attach then
+      views[req.id] = { width = req.width or 80, height = req.height or 24 }
+      req.width, req.height = views[req.id].width, views[req.id].height
+    end
+    local view = views[req.id]
+    if req.width and view then
+      view.width, view.height = req.width, req.height
+      if focused == req.id then fit(view) end
+    end
     local is_input = req.key or req.mouse or req.paste or req.data
-    local needs_focus = (req.focus or is_input) and focused ~= req.id
-    if view and (needs_focus or not (req.focus or is_input)) then
+    local refocus = (req.focus or is_input) and focused ~= req.id
+    if is_input and view and not refocus then
+      dispatch(req, view)
+    elseif req.global or view and (refocus or not (req.focus or is_input)) then
+      if req.close then views[req.id] = nil end
       busy = true
-      local args = is_input and { id = req.id, focus = true } or req
-      request("nvim_exec_lua", { "return rex_nvim_request(...)", { args } }, function(err)
+      call(is_input and { id = req.id, focus = true } or req, function(err)
         busy = false
         if err then
-          send({ id = req.id, error = err[2] })
-        elseif not req.close then
-          if needs_focus or req.attach or req.path then focused = req.id end
+          if view then send({ id = req.id, error = err[2] }) end
+        elseif view and not req.close then
+          if refocus or req.attach or req.path then
+            focused = req.id
+            fit(view)
+          end
+          if req.layer then call({ id = req.id, start = true }, function() end) end
           if is_input then dispatch(req, view) end
         end
         drain()
       end)
-      return
-    elseif view and is_input then
-      dispatch(req, view)
     end
   end
 end
 
-local function enqueue(req)
-  -- init.lua can ask for input before VimEnter. Show the startup grid and
-  -- keep accepting keys even when a plugin is waiting at a blocking prompt.
-  if not ready then
-    if req.attach and req.primary then
-      local view = prepare(req)
-      view.state = { primary = true, active = true, grid = 1, starting = true }
-    elseif views[req.id] then
-      if req.width then prepare(req) end
-      if req.key or req.paste or req.mouse then
-        dispatch(req, views[req.id])
-        return
-      end
+-- At a "Press ENTER" prompt Neovim answers no request, so a pending one would
+-- hold back the very key that ends the prompt. Asking for the mode always works.
+local probing = false
+local function unblock()
+  if probing or not busy then return end
+  probing = true
+  request("nvim_get_mode", {}, function(_, state)
+    probing = false
+    if not busy or type(state) ~= "table" or not state.blocking then return end
+    local rest = {}
+    for _, req in ipairs(pending) do
+      if views[req.id] and (req.key or req.paste) then dispatch(req, views[req.id]) else rest[#rest + 1] = req end
     end
-  end
-  pending[#pending + 1] = req
+    pending = rest
+  end)
 end
+
+local function enqueue(req)
+  if not req.close then
+    pending[#pending + 1] = req
+    return
+  end
+  -- Rex also closes blocks while it restarts the plugin, and then closes our
+  -- input. Only a close that is not followed by that belongs to the user.
+  vim.defer_fn(function()
+    if detached then return end
+    pending[#pending + 1] = req
+    drain()
+  end, 250)
+end
+
+local events = {}
+
+function events.ready()
+  if ready then return end
+  ready = true
+  -- Not earlier: with a screen attached, output from a starting Neovim, such
+  -- as plugin downloads, would wait for someone to press Enter.
+  notify("nvim_ui_attach", 80, 24, { ext_multigrid = true, ext_tabline = true, rgb = true })
+  drain()
+end
+
+function events.state(id, state)
+  local view = views[id]
+  if not view then return end
+  view.state = state
+  if state.active and focused ~= id then
+    focused = id
+    fit(view)
+  end
+  changed()
+end
+
+function events.close(id)
+  views[id] = nil
+  send({ id = id, close = true })
+end
+
+function events.send(data) send(data) end
+function events.quit() exit_code = 0 end
 
 local function handle(msg)
   if msg[1] == 1 then
     local reply = replies[msg[2]]
     replies[msg[2]] = nil
     if reply then reply(msg[3] ~= vim.NIL and msg[3] or nil, msg[4]) end
-    return
-  end
-  local event, args = msg[2], msg[3]
-  if event == "redraw" then
-    for _, batch in ipairs(args) do
-      local apply = screen[batch[1]]
+  elseif msg[1] == 2 and msg[2] == "redraw" then
+    for _, batch in ipairs(msg[3]) do
+      local apply = screen.events[batch[1]]
       if batch[1] == "flush" then
         changed()
       elseif apply then
         for i = 2, #batch do apply(unpack(batch[i])) end
       end
     end
-  elseif event == "rex.ready" then
-    ready = true
-    drain()
-  elseif event == "rex.state" then
-    local id, state = unpack(args)
-    if views[id] then
-      views[id].state = state
-      changed()
-    end
-  elseif event == "rex.close" then
-    views[args[1]] = nil
-    send({ id = args[1], close = true })
-  elseif event == "rex.layout" then
-    send({ id = args[1], layout = args[2] })
+  elseif msg[1] == 2 then
+    local event = events[msg[2]:match("^rex%.(.+)$")]
+    if event then event(unpack(msg[3])) end
   end
 end
 
@@ -214,42 +268,42 @@ local function decode_handle(_, bytes)
   return vim.mpack.decode(bytes)
 end
 local decode = vim.mpack.Unpacker({ ext = { [0] = decode_handle, [1] = decode_handle, [2] = decode_handle } })
-local function read_rpc(err, bytes)
-  assert(not err, err)
-  if not bytes then return end
+editor:read_start(vim.schedule_wrap(function(err, bytes)
+  if err or not bytes then
+    -- Anything but :qa is a crash. The plugin starts a new bridge, which
+    -- starts a new editor, which recovers unsaved text from its swap files.
+    exit_code = exit_code or 3
+    return
+  end
   local offset = 1
   while offset <= #bytes do
     local msg
     msg, offset = decode(bytes, offset)
     if msg then handle(msg) end
   end
-end
+end))
 
-local command = { vim.v.progpath, "--embed", "--cmd", "let g:rex_nvim = v:true" }
-if arg[1] == "clean" then vim.list_extend(command, { "--clean", "-n", "-i", "NONE" }) end
-vim.list_extend(command, { "-c", "lua dofile(vim.env.REX_NVIM_CLIENT)" })
-child = vim.system(command, {
-  env = { REX_NVIM_CLIENT = dir .. "/client.lua", NVIM = false },
-  stdin = true, stdout = vim.schedule_wrap(read_rpc),
-  stderr = function(_, bytes) if bytes then io.stderr:write(bytes) end end,
-}, function(result) exit_code = result.code end)
+request("nvim_get_api_info", {}, function(_, info)
+  channel = info[1]
+  local function connect()
+    request("nvim_exec_lua", { "return require('rex_nvim').connect(...)", { channel } }, function(err, done)
+      if err then vim.defer_fn(connect, 50) elseif done then events.ready() end
+    end)
+  end
+  connect()
+end)
 
--- Rex panes and tabs already represent the buffers. Externalizing the
--- tabline keeps bufferline.nvim from drawing a second set of tabs.
-notify("nvim_ui_attach", 80, 24, { ext_multigrid = true, ext_tabline = true, rgb = true })
 local partial = ""
 input:read_start(vim.schedule_wrap(function(err, bytes)
-  assert(not err, err)
-  if not bytes then
-    child:write(nil)
+  if err or not bytes then
+    detached, exit_code = true, exit_code or 0
     return
   end
   local lines = vim.split(partial .. bytes, "\n", { plain = true })
   partial = table.remove(lines)
-  for _, line in ipairs(lines) do
-    enqueue(vim.json.decode(line))
-  end
+  for _, line in ipairs(lines) do enqueue(vim.json.decode(line)) end
   drain()
+  unblock()
 end))
 while not exit_code do vim.wait(1000, function() return exit_code end, 20) end
 os.exit(exit_code)

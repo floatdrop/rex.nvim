@@ -27,7 +27,7 @@ vim.env.REX_PLUGIN_PIPES = "0,1"
 
 local function declare(line)
   local message = vim.json.decode(line)
-  assert(message.type == "welcome", "Expected a Rex plugin descriptor")
+  if message.type ~= "welcome" then return line .. "\n" end
   for _, creator in ipairs(message.creators) do
     for _, flavor in ipairs(creator.flavors) do
       if flavor.name == "tree" then

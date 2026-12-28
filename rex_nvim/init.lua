@@ -1,64 +1,113 @@
--- Loaded by Rex. Blocks can be restored in any order after a plugin reload.
+-- Loaded by Rex as a block plugin. Blocks can be restored in any order after a
+-- plugin reload, and keep what is in self.state.
 local layout = require("rex_nvim.layout")
 local editors = {}
 local driver = rex.fs.script_dir() .. "/ui.lua"
 local nvim = os.getenv("REX_NVIM_BINARY") or "nvim"
-local cursor = rex.tui.style { fg = "#111820", bg = "#a3e6d3" }
-local status = rex.tui.style { fg = "#a3e6d3", bold = true }
 
 local function editor_for(id)
   if not editors[id] then editors[id] = { views = {}, pending = {} } end
   return editors[id]
 end
 
+-- The bridge goes away with the last pane. Neovim itself keeps running.
 local function release(editor)
   if editor.tree or next(editor.views) then return end
   editor.stopped = true
   if editor.process then editor.process:close_stdin() end
 end
 
-local function send(view, message)
-  local editor = view.cache.editor
-  message.id = view.id
+local function send(block, message)
+  local editor = block.cache.editor
+  message.id = block.id
   local line = assert(rex.json.encode(message)) .. "\n"
   if editor.pending then
     table.insert(editor.pending, line)
   elseif editor.process and not editor.stopped then
     local ok, err = editor.process:write(line)
-    if not ok then view.cache.error = err end
+    if not ok then block.cache.error = err end
   end
+end
+
+local function attach(view)
+  local options, state = view.options, view.state
+  send(view, {
+    attach = true, path = state.path or options.path, cursor = state.cursor or options.cursor,
+    pid = options.pid, buffer = not state.path and options.buffer or nil, window = options.window,
+    token = options.token, layer = options.token ~= nil or nil,
+    width = view.cache.width, height = view.cache.height,
+  })
+end
+
+local function redraw(editor)
+  if editor.tree then editor.tree:redraw() end
+  for _, view in pairs(editor.views) do view:redraw() end
+end
+
+local function set_theme(editor, theme)
+  local style = rex.tui.style
+  editor.theme = {
+    file = style { fg = theme.fg, bg = theme.bg }, directory = style { fg = theme.directory, bg = theme.bg },
+    selected = style { fg = theme.fg, bg = theme.selected, bold = true },
+    ignored = style { fg = theme.dim, bg = theme.bg }, added = style { fg = theme.added, bg = theme.bg },
+    changed = style { fg = theme.changed, bg = theme.bg }, removed = style { fg = theme.removed, bg = theme.bg },
+    error = style { fg = theme.error, bg = theme.bg }, status = style { fg = theme.dim, bg = theme.status },
+    prompt = style { fg = theme.accent, bg = theme.status, bold = true },
+    active = style { fg = theme.accent, bg = theme.bg, bold = true },
+  }
+  redraw(editor)
+end
+
+local function show(view, frame)
+  local state = frame.state
+  if state and not state.layer then
+    if state.path ~= view.state.path then
+      view.state.path = state.path
+      view:set_title(state.path:match("[^/]+$") or "Untitled")
+    end
+    view.state.cursor = state.cursor
+    local editor = view.cache.editor
+    if state.active and editor.active_path ~= state.path then
+      editor.active_path = state.path
+      if editor.tree then editor.tree.cache.follow(editor.tree, state.path) end
+    end
+  end
+  for key, spec in pairs(frame.styles or {}) do frame.styles[key] = rex.tui.style(spec) end
+  view.cache.frame = frame
+  view:redraw()
 end
 
 local function receive(editor, line)
   local frame = rex.json.decode(line)
-  local view = frame and editor.views[frame.id]
+  if not frame then return end
+  if frame.theme then return set_theme(editor, frame.theme) end
+  if frame.tree then
+    local tree = editor.tree
+    if tree and (not frame.id or frame.id == tree.id) then tree.cache.receive(tree, frame) end
+    return
+  end
+  local view = editor.views[frame.id]
   if not view then return end
   if frame.close then
     view:close()
-    return
-  end
-  if frame.layout then
+  elseif frame.copy then
+    view:copy(frame.copy)
+  elseif frame.focus then
+    view:after(0, function() layout.focus(editor.session, view.id) end)
+  elseif frame.layout then
     view:after(0, function()
       local _, err = layout.from_view(view, frame.layout)
-      if err then send(view, { error = err }) end
+      if err then send(view, { error = tostring(err), token = frame.layout.token }) end
     end)
-    return
+  else
+    show(view, frame)
   end
-  if frame.path and frame.path ~= view.cache.path then
-    view.cache.path = frame.path
-    view:set_title(frame.path:match("[^/]+$") or (frame.state.lazyvim and "LazyVim" or "Neovim"))
-  end
-  if frame.styles then
-    for key, spec in pairs(frame.styles) do frame.styles[key] = rex.tui.style(spec) end
-  end
-  view.cache.frame = frame
-  view:redraw()
 end
 
 local function run(editor, options)
   local partial = ""
   local proc, err = rex.exec.start({
-    nvim, "--clean", "-i", "NONE", "-l", driver, options.clean and "clean" or "user",
+    nvim, "--clean", "-i", "NONE", "-l", driver, options.root, options.clean and "clean" or "bundled",
   }, {
     cwd = options.root,
     env = { PATH = rex.exec.login_path() },
@@ -77,22 +126,38 @@ local function run(editor, options)
       partial = data:sub(pos)
     end,
   })
-  if not proc then return err end
+  if not proc then return false, err end
   editor.process = proc
   if #editor.pending > 0 then proc:write(table.concat(editor.pending)) end
   editor.pending = nil
   if editor.stopped then proc:close_stdin() end
   local result, reason = proc:wait()
   editor.process = nil
-  if not result then return reason end
-  if not result.ok and not editor.stopped then return result.stderr ~= "" and result.stderr or "Neovim exited" end
+  if result and result.ok then return true end
+  return false, reason or result.stderr ~= "" and result.stderr or "Neovim stopped unexpectedly"
+end
+
+-- Returns after :qa or when the last pane closes. A crashed editor is started
+-- again with the same panes, and recovers unsaved text from its swap files.
+local function supervise(editor, options)
+  local failures = 0
+  while true do
+    local started = rex.time.monotonic()
+    local quit, err = run(editor, options)
+    if quit or editor.stopped then return end
+    failures = rex.time.monotonic() - started < 5 and failures + 1 or 1
+    editor.pending = {}
+    if failures > 3 then return err end
+    if editor.tree then editor.tree.cache.watch(editor.tree) end
+    for _, view in pairs(editor.views) do attach(view) end
+  end
 end
 
 -- Waiting inside a callback serializes other callbacks on the same block.
 -- Give the process a detached block so that the tree and views stay responsive.
 rex.block_type {
   name = "dev.floatdrop.rex.nvim.editor",
-  title = "rex.nvim process",
+  title = "rex.nvim connection",
   options = {
     type = "object", required = { "root", "session_id" },
     properties = {
@@ -103,15 +168,10 @@ rex.block_type {
     local editor = editor_for(self.id)
     editor.session, editor.root = self.options.session_id, self.options.root
     self:after(0, function()
-      editor.error = run(editor, self.options)
-      editor.pending = nil
-      if editor.error then
-        if editor.tree then editor.tree:redraw() end
-        for _, view in pairs(editor.views) do view:redraw() end
-      else
-        for _, view in pairs(editor.views) do view:close() end
-        if editor.tree then editor.tree:close() end
-      end
+      editor.error = supervise(editor, self.options)
+      if editor.error then return redraw(editor) end
+      for _, view in pairs(editor.views) do view:close() end
+      if editor.tree then editor.tree:close() end
       self:close()
     end)
   end,
@@ -130,19 +190,19 @@ local function drop_method(handler)
       required = { "items" },
     },
     run = function(self, args)
-      local items = {}
+      local items, elsewhere = {}, false
       for _, item in ipairs(args.items) do
         if item.kind == "data" and item.data and item.mime == "text/plain" then
           items[#items + 1] = item
-        elseif item.path and item.path:sub(1, 1) == "/" then
-          -- Rex supplies a local path only for items on the same host.
-          local info = rex.fs.stat(item.path)
-          if info and (info.kind == "file" or info.kind == "directory") then
-            items[#items + 1] = { kind = info.kind, path = item.path }
-          end
+        elseif item.path and item.path:sub(1, 1) == "/" and rex.fs.stat(item.path) then
+          items[#items + 1] = { kind = rex.fs.stat(item.path).kind, path = item.path }
+        elseif item.kind ~= "data" then
+          -- Rex supplies a path only for items on this host, and a Lua block
+          -- cannot receive the content of others.
+          elsewhere = true
         end
       end
-      if #items > 0 then handler(self, items, args.at) end
+      if #items > 0 or elsewhere then handler(self, items, args.at, elsewhere) end
       return {}
     end,
   }
@@ -154,18 +214,22 @@ rex.block_type {
   options = {
     type = "object", required = { "editor_id" },
     properties = {
-      editor_id = { type = "string" }, path = { type = "string" },
-      primary = { type = "boolean" }, buffer = { type = "integer" },
+      editor_id = { type = "string" }, path = { type = "string" }, cursor = { type = "array" },
+      buffer = { type = "integer" }, window = { type = "integer" }, pid = { type = "integer" },
+      token = { type = "integer" },
     },
   },
   methods = {
-    drop = drop_method(function(self, items, at)
+    drop = drop_method(function(self, items, at, elsewhere)
       for _, item in ipairs(items) do
         if item.kind == "file" then
-          send(self, { path = item.path, at = at })
+          send(self, { path = item.path })
         elseif item.kind == "data" then
           send(self, { data = item.data, at = at })
         end
+      end
+      if elsewhere then
+        send(self, { error = "That file is on another computer. In the tree, press u and drop it there to upload it." })
       end
       layout.focus(self.cache.editor.session, self.id)
     end),
@@ -181,15 +245,11 @@ rex.block_type {
     local editor = editor_for(self.options.editor_id)
     editor.views[self.id] = self
     self.cache.editor = editor
-    if self.options.primary then editor.main = self end
-    send(self, {
-      attach = true, primary = self.options.primary, path = self.options.path, buffer = self.options.buffer,
-    })
+    attach(self)
   end,
   close = function(self)
     local editor = self.cache.editor
     editor.views[self.id] = nil
-    if editor.main == self then editor.main = nil end
     send(self, { close = true })
     release(editor)
   end,
@@ -202,23 +262,20 @@ rex.block_type {
   },
   draw = function(self, frame)
     local cache = self.cache
-    if cache.error or cache.editor.error then
-      frame:print(1, 1, cache.error or cache.editor.error)
-      return
-    end
     if cache.width ~= frame.width or cache.height ~= frame.height then
       cache.width, cache.height = frame.width, frame.height
       self:after(0, function()
         send(self, { width = cache.width, height = cache.height })
       end)
     end
-    local data = cache.frame
-    if not data then
-      frame:print(1, 1, "Starting Neovim…")
+    local data, err = cache.frame, cache.error or cache.editor.error
+    if err or data and data.error then
+      frame:print(1, 1, rex.text.truncate(err or data.error, frame.width))
       return
     end
-    if data.error then
-      frame:print(1, 1, data.error)
+    if not data then
+      frame:print(1, 1, "Starting Neovim…")
+      frame:print(1, 2, "The first start downloads its plugins.")
       return
     end
     for row, runs in ipairs(data.lines) do
@@ -229,9 +286,8 @@ rex.block_type {
     end
     if data.cursor then
       local x, y, char = unpack(data.cursor)
-      frame:print(x, y, cursor(char))
+      frame:print(x, y, data.styles.cursor(char))
     end
-    if data.status then frame:print(1, frame.height, status(data.status)) end
   end,
 }
 
@@ -252,4 +308,4 @@ rex.on("session_view_changed", function(ctx)
   end
 end)
 
-require("rex_nvim.tree")(editor_for, release, send, drop_method)
+require("rex_nvim.tree") { editor_for = editor_for, release = release, send = send, drop_method = drop_method }

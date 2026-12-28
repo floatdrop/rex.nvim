@@ -1,14 +1,19 @@
 -- A multigrid screen. Coordinates here and in the Neovim protocol are
 -- zero-based. Only the final runs sent to rex.tui use one-based columns.
-local screen = {}
+local screen = { events = {} }
+local events = screen.events
 local grids, attributes = {}, {}
 local foreground, background
 local cursor, messages
 local blank = { " ", 0 }
-local mode = "NORMAL"
+local modes, mode = {}, 0
 
-function screen.mode_change(name)
-  mode = name:upper()
+function events.mode_info_set(_, info)
+  modes = info
+end
+
+function events.mode_change(_, index)
+  mode = index
 end
 
 -- Position notifications can precede the first resize during UI startup.
@@ -21,41 +26,79 @@ local function color(value)
   if value and value >= 0 then return ("#%06x"):format(value) end
 end
 
-function screen.default_colors_set(fg, bg)
+function events.default_colors_set(fg, bg)
   foreground, background = color(fg), color(bg)
 end
 
-function screen.hl_attr_define(id, rgb)
+function events.hl_attr_define(id, rgb)
   attributes[id] = rgb
 end
 
-local function style(id)
+-- Neovim leaves it to the UI to mix a window that has 'winblend' with what is
+-- below it. A mixed cell gets a key that style() resolves for the frame.
+local mixes = {}
+
+local function mix(top, below)
+  local rgb = attributes[top[2]]
+  local amount = rgb and rgb.blend or 0
+  if amount == 0 then return top end
+  local through = top[1] == " "
+  local key = ("(%s %s %s)"):format(top[2], below[2], through)
+  mixes[key] = mixes[key] or { top = top[2], below = below[2], through = through, amount = amount / 100 }
+  return { through and below[1] or top[1], key }
+end
+
+local function blend(amount, below, top)
+  if not (below and top) then return top or below end
+  local a, b, out = tonumber(below:sub(2), 16), tonumber(top:sub(2), 16), 0
+  for shift = 16, 0, -8 do
+    local x, y = bit.band(bit.rshift(a, shift), 255), bit.band(bit.rshift(b, shift), 255)
+    out = out * 256 + math.floor(x * amount + y * (1 - amount) + 0.5)
+  end
+  return ("#%06x"):format(out)
+end
+
+local style
+function style(id)
+  local mixed = mixes[id]
+  if mixed then
+    local top, below = style(mixed.top), style(mixed.below)
+    local result = mixed.through and below or top
+    if mixed.through then result.fg = blend(mixed.amount, below.fg, top.bg) end
+    result.bg = blend(mixed.amount, below.bg, top.bg)
+    return result
+  end
   local rgb = attributes[id] or {}
   local fg = color(rgb.foreground) or foreground
   local bg = color(rgb.background) or background
   if rgb.reverse then fg, bg = bg, fg end
-  return { fg = fg, bg = bg, bold = rgb.bold, italic = rgb.italic, underline = rgb.underline or rgb.undercurl }
+  local underline = rgb.undercurl and "curly" or rgb.underdouble and "double"
+    or (rgb.underline or rgb.underdotted or rgb.underdashed) and true or nil
+  return {
+    fg = fg, bg = bg, bold = rgb.bold, italic = rgb.italic, strikethrough = rgb.strikethrough,
+    underline = underline, link = rgb.url,
+  }
 end
 
-function screen.grid_resize(id, width, height)
+function events.grid_resize(id, width, height)
   local grid = ensure(id)
   grid.width, grid.height = width, height
 end
 
-function screen.grid_clear(id)
-  grids[id].rows = {}
+function events.grid_clear(id)
+  ensure(id).rows = {}
 end
 
-function screen.grid_destroy(id)
+function events.grid_destroy(id)
   if messages == grids[id] then messages = nil end
   grids[id] = nil
 end
 
-function screen.grid_cursor_goto(id, row, col)
+function events.grid_cursor_goto(id, row, col)
   cursor = { id = id, x = col, y = row }
 end
 
-function screen.grid_line(id, row, col, cells)
+function events.grid_line(id, row, col, cells)
   local rows = grids[id].rows
   local line = rows[row] or {}
   local hl = 0
@@ -70,7 +113,7 @@ function screen.grid_line(id, row, col, cells)
   rows[row] = line
 end
 
-function screen.grid_scroll(id, top, bottom, left, right, delta)
+function events.grid_scroll(id, top, bottom, left, right, delta)
   local rows = grids[id].rows
   local first, last, step = top, bottom - 1, 1
   if delta < 0 then first, last, step = last, first, -1 end
@@ -83,44 +126,65 @@ function screen.grid_scroll(id, top, bottom, left, right, delta)
   end
 end
 
-function screen.win_pos(id, win, row, col)
+function events.win_pos(id, win, row, col)
   local grid = ensure(id)
   grid.win, grid.kind, grid.x, grid.y = win, "normal", col, row
 end
 
-function screen.win_external_pos(id, win)
+function events.win_external_pos(id, win)
   local grid = ensure(id)
   grid.win, grid.kind, grid.x, grid.y = win, "external", 0, 0
 end
 
-function screen.win_float_pos(id, win, _, _, row, col, mouse, zindex, order, screen_row, screen_col)
+function events.win_float_pos(id, win, _, _, row, col, mouse, zindex, order, screen_row, screen_col)
   local grid = ensure(id)
   grid.win, grid.kind = win, "float"
   grid.x, grid.y = screen_col or math.floor(col), screen_row or math.floor(row)
   grid.mouse, grid.order = mouse, order or zindex
 end
 
-function screen.win_hide(id)
+function events.win_hide(id)
   if grids[id] then grids[id].kind = nil end
 end
-screen.win_close = screen.win_hide
+events.win_close = events.win_hide
 
-function screen.msg_set_pos(id, row, _, _, _, order)
+function events.msg_set_pos(id, row, _, _, _, order)
   messages = ensure(id)
   messages.x, messages.y, messages.order = 0, row, order or 200
 end
 
+-- With 'cmdheight' at 1 the message grid always covers the last row. Leave
+-- that row to the status line unless there is something to read or to type.
+-- The second result is the text of a message that nobody has to answer.
+local function has_message()
+  if not (messages and grids[1] and messages.y < grids[1].height) then return false end
+  if messages.y < grids[1].height - 1 or cursor and cursor.id == messages.id then return true end
+  local row, text = messages.rows[0] or {}, {}
+  for x = 0, messages.width - 1 do text[x + 1] = row[x] and row[x][1] or " " end
+  text = vim.trim(table.concat(text))
+  -- A leading colon is a command that has run and printed nothing.
+  if text == "" or text:sub(1, 1) == ":" then return false end
+  return true, text
+end
+
+function screen.message()
+  return select(2, has_message())
+end
+
 local function stack(state)
   local layers, overlays = {}, {}
-  if state.primary then layers[1] = grids[1] end
+  -- The base layout is only visible while Neovim insists on a window that
+  -- cannot be a pane, such as the command-line window.
+  if state.base then layers[1] = grids[1] end
   for _, grid in pairs(grids) do
-    if state.primary and grid.kind == "normal" or grid.kind == "external" and grid.win == state.window then
+    if state.base and grid.kind == "normal"
+        or not state.base and grid.kind == "external" and grid.win == state.window then
       layers[#layers + 1] = grid
     elseif grid.kind == "float" and state.active then
       overlays[#overlays + 1] = grid
     end
   end
-  if state.active and messages and messages.y < grids[1].height then
+  if state.active and (has_message()) then
     overlays[#overlays + 1] = messages
   end
   table.sort(overlays, function(a, b) return a.order < b.order end)
@@ -144,7 +208,7 @@ function screen.hit(view, x, y)
     local left, top = position(grid, view.width, view.height)
     if grid.mouse ~= false and grid ~= messages and x >= left and y >= top
         and x < left + grid.width and y < top + grid.height then
-      return grid.id, y - top, x - left, grid.kind == "normal" and grid.win or nil
+      return grid.id, y - top, x - left
     end
   end
 end
@@ -171,40 +235,80 @@ local function runs(row, width, styles)
   return output
 end
 
+-- Rex draws no hardware cursor for a plugin, so the shape has to be a cell:
+-- a block in normal mode, an underline for operators, a tinted cell to insert.
+local function cursor_style(status)
+  local info = modes[mode + 1] or {}
+  if info.cursor_shape == "horizontal" then
+    return { fg = foreground, bg = background, underline = true, bold = true }
+  end
+  local accent = info.cursor_shape == "vertical" and status and status.insert
+  return { fg = background or "#000000", bg = accent or foreground or "#ffffff" }
+end
+
+local function status_runs(status, width, styles, line)
+  local column = 1
+  for side, segments in ipairs({ status.left or {}, status.right or {} }) do
+    if side == 2 then
+      local size = 0
+      for _, segment in ipairs(segments) do size = size + vim.fn.strdisplaywidth(segment[1]) end
+      if width - size + 1 <= column then return end
+      line[#line + 1] = { column, (" "):rep(width - size + 1 - column), "status" }
+      column = width - size + 1
+    end
+    for _, segment in ipairs(segments) do
+      local text, room = segment[1], width - column + 1
+      if room <= 0 then return end
+      while vim.fn.strdisplaywidth(text) > room do text = vim.fn.strcharpart(text, 0, vim.fn.strchars(text) - 1) end
+      local key = "s" .. (segment[2] or "") .. (segment[3] or "") .. (segment[4] and "b" or "")
+      styles[key] = { fg = segment[2], bg = segment[3] or status.bg, bold = segment[4] }
+      line[#line + 1] = { column, text, key }
+      column = column + vim.fn.strdisplaywidth(text)
+    end
+  end
+end
+
 function screen.render(id, view)
   local state = view.state
   if not state or not grids[1] then return end
   local width, height = view.width, view.height
-  local frame = { id = id, state = state, path = state.path, lines = {}, styles = {} }
+  local frame = { id = id, state = state, lines = {}, styles = {} }
   local canvas = {}
+  mixes = {}
   for y = 0, height - 1 do canvas[y] = {} end
+  state.grid = nil
+  local prompt = false
   for _, grid in ipairs(stack(state)) do
     local left, top = position(grid, width, height)
     if grid.win == state.window then
       state.grid = grid.id
       state.width, state.height = grid.width, grid.height
     end
+    if top + grid.height >= height then prompt = true end
     for y = math.max(0, -top), math.min(grid.height, height - top) - 1 do
       local row, dst = grid.rows[y] or {}, canvas[top + y]
       for x = math.max(0, -left), math.min(grid.width, width - left) - 1 do
-        dst[left + x] = row[x] or blank
+        dst[left + x] = mix(row[x] or blank, dst[left + x] or blank)
       end
     end
     if state.active and cursor and cursor.id == grid.id then
       local x, y = left + cursor.x, top + cursor.y
       if x >= 0 and x < width and y >= 0 and y < height then
         local cell = canvas[y][x] or blank
-        frame.cursor = { x + 1, y + 1, cell[1] }
+        frame.cursor = { x + 1, y + 1, cell[1] ~= "" and cell[1] or " " }
+        frame.styles.cursor = cursor_style(state.status)
       end
     end
   end
-  if not state.grid then return end
+  if not state.grid and not state.base then return end
   for y = 0, height - 1 do
     frame.lines[y + 1] = runs(canvas[y], width, frame.styles)
   end
-  if not state.primary and not (state.active and messages and cursor and cursor.id == messages.id) then
-    frame.status = (state.active and mode .. "  " or "") .. vim.fn.fnamemodify(state.path, ":~:.")
-      .. (state.modified and " [+]" or "")
+  -- The last row is the status line unless a prompt or a float covers it.
+  if state.status and not prompt then
+    frame.styles.status = { fg = foreground, bg = state.status.bg }
+    frame.lines[height] = {}
+    status_runs(state.status, width, frame.styles, frame.lines[height])
   end
   return frame
 end

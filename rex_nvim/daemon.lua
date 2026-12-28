@@ -1,0 +1,88 @@
+-- One detached Neovim per project. It is not a child of the plugin or the Rex
+-- server, so unsaved work, undo history and language servers survive both.
+local uv = vim.uv
+local dir = vim.fs.dirname(vim.fs.abspath(debug.getinfo(1, "S").source:sub(2)))
+local daemon = {}
+
+local function base_path(root, clean)
+  local state = vim.env.XDG_STATE_HOME
+  if not state or state == "" then state = uv.os_homedir() .. "/.local/state" end
+  state = state .. "/rex.nvim"
+  vim.fn.mkdir(state, "p", tonumber("700", 8))
+  return state .. "/" .. vim.fn.sha256(root .. (clean and "\nclean" or "")):sub(1, 16)
+end
+
+local function try(path)
+  local pipe, done, err = assert(uv.new_pipe(false)), false, nil
+  pipe:connect(path, function(e) done, err = true, e end)
+  vim.wait(2000, function() return done end, 2)
+  if done and not err then return pipe end
+  pipe:close()
+end
+
+local function environment()
+  local env = vim.fn.environ()
+  -- Set by the nvim -l that runs this file, or private to the plugin.
+  for _, name in ipairs({ "NVIM", "VIM", "VIMRUNTIME", "MYVIMRC", "NVIM_LOG_FILE", "REX_PLUGIN_PIPES" }) do
+    env[name] = nil
+  end
+  env.NVIM_APPNAME = "rex.nvim"
+  env.REX_NVIM_CLIENT = dir .. "/client.lua"
+  local list = {}
+  for name, value in pairs(env) do list[#list + 1] = name .. "=" .. value end
+  return list
+end
+
+local function spawn(root, clean, sock, log)
+  local args = {
+    "--headless", "--listen", sock, "--cmd", "let g:rex_nvim = v:true",
+    "--cmd", "lua dofile(vim.env.REX_NVIM_CLIENT)",
+  }
+  vim.list_extend(args, clean and { "--clean" } or { "-u", dir .. "/config/init.lua" })
+  local out = assert(uv.fs_open(log, "w", tonumber("600", 8)))
+  local state = {}
+  local handle, err = uv.spawn(vim.v.progpath, {
+    args = args, cwd = root, env = environment(), detached = true, stdio = { nil, out, out },
+  }, function(code) state.exited = code end)
+  uv.fs_close(out)
+  if handle then handle:unref() else state.exited = err end
+  return state
+end
+
+-- Two bridges can start at once after a server restart. Only the one holding
+-- the lock may replace a dead socket.
+local function locked(path, run)
+  local deadline = uv.now() + 15000
+  while not uv.fs_mkdir(path, tonumber("700", 8)) do
+    local stat = uv.fs_stat(path)
+    if uv.now() > deadline or stat and os.time() - stat.mtime.sec > 15 then uv.fs_rmdir(path) end
+    vim.wait(30)
+  end
+  local ok, result, err = pcall(run)
+  uv.fs_rmdir(path)
+  if not ok then return nil, result end
+  return result, err
+end
+
+function daemon.connect(root, clean)
+  local path = base_path(root, clean)
+  local sock, log = path .. ".sock", path .. ".log"
+  local pipe = try(sock)
+  if pipe then return pipe end
+  return locked(path .. ".lock", function()
+    pipe = try(sock)
+    if pipe then return pipe end
+    uv.fs_unlink(sock)
+    local state = spawn(root, clean, sock, log)
+    local deadline = uv.now() + 10000
+    while not state.exited and uv.now() < deadline do
+      pipe = uv.fs_stat(sock) and try(sock)
+      if pipe then return pipe end
+      vim.wait(10)
+    end
+    local lines = uv.fs_stat(log) and vim.fn.readfile(log, "", 20) or {}
+    return nil, "Neovim did not start. " .. table.concat(lines, " ")
+  end)
+end
+
+return daemon

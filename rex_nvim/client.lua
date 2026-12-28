@@ -1,42 +1,133 @@
--- Executed by the embedded editor after the user's init.lua. Channel 1 is
--- the UI which launched us with --embed. All file names arrive as data.
-local api = vim.api
-local windows, external = {}, {}
-local main, active
-local previous = {}
+-- Runs inside the project's Neovim, before any configuration. It keeps one
+-- external Neovim window per Rex pane and is available to configurations as
+-- require("rex_nvim"). Bridges come and go; everything here survives them.
+local api, fn = vim.api, vim.fn
+local dir = vim.fs.dirname(vim.env.REX_NVIM_CLIENT)
+local M = {}
+package.loaded["rex_nvim"] = M
 
-local function notify(event, ...)
-  vim.rpcnotify(1, "rex." .. event, ...)
+local views, by_win, bridges, layers = {}, {}, {}, {}
+local pid = fn.getpid()
+local base, active, announced
+local token = 0
+
+local function notify(chan, event, ...)
+  if bridges[chan] and not pcall(vim.rpcnotify, chan, "rex." .. event, ...) then bridges[chan] = nil end
+end
+
+local function broadcast(event, ...)
+  for chan in pairs(bridges) do notify(chan, event, ...) end
+end
+
+local function tell(id, data)
+  data.id = id
+  if views[id] then notify(views[id].chan, "send", data) end
+end
+
+local function valid(win) return win and api.nvim_win_is_valid(win) end
+local function floating(win) return api.nvim_win_get_config(win).relative ~= "" end
+local function normal(win)
+  local config = api.nvim_win_get_config(win)
+  return config.relative == "" and not config.external
 end
 
 local function current_view()
-  local win = api.nvim_get_current_win()
-  if external[win] then return external[win] end
-  if api.nvim_win_get_config(win).relative == "" and main then
-    windows[main] = win
-    return main
-  end
-  return active
+  return by_win[api.nvim_get_current_win()] or active
 end
 
+-- Neovim needs one ordinary window. It stays empty and is never shown.
+local function ensure_base()
+  if valid(base) and normal(base) and api.nvim_win_get_tabpage(base) == api.nvim_get_current_tabpage() then
+    return base
+  end
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    if normal(win) then base = win end
+  end
+  return base
+end
+
+local function scratch()
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+  return buf
+end
+
+-- Colors ---------------------------------------------------------------------
+
+local function hl(name, key)
+  local value = api.nvim_get_hl(0, { name = name, link = false })[key]
+  return value and ("#%06x"):format(value) or nil
+end
+
+local function theme()
+  local fg, bg = hl("Normal", "fg") or "#d0d0d0", hl("Normal", "bg")
+  return {
+    fg = fg, bg = bg,
+    status = hl("StatusLine", "bg") or hl("CursorLine", "bg") or bg,
+    selected = hl("Visual", "bg") or hl("CursorLine", "bg"),
+    directory = hl("Directory", "fg") or fg, dim = hl("Comment", "fg") or fg,
+    accent = hl("Function", "fg") or fg, insert = hl("String", "fg") or fg,
+    visual = hl("Statement", "fg") or fg, error = hl("DiagnosticError", "fg") or fg,
+    warn = hl("DiagnosticWarn", "fg") or fg,
+    added = hl("Added", "fg") or fg, changed = hl("Changed", "fg") or fg,
+    removed = hl("Removed", "fg") or fg,
+  }
+end
+
+local colors = theme()
+local mode_names = {
+  n = "NORMAL", i = "INSERT", v = "VISUAL", V = "V-LINE", ["\22"] = "V-BLOCK",
+  c = "COMMAND", R = "REPLACE", s = "SELECT", S = "SELECT", t = "TERMINAL",
+}
+
+local function status(win, buf, is_active)
+  local c, left, right = colors, {}, {}
+  local mode = api.nvim_get_mode().mode:sub(1, 1)
+  local accent = (mode == "i" or mode == "t") and c.insert or mode:match("[vVsS\22]") and c.visual or c.accent
+  if is_active then left[1] = { " " .. (mode_names[mode] or mode) .. " ", c.bg or "#000000", accent, true } end
+  local name = api.nvim_buf_get_name(buf)
+  local label = name == "" and "Untitled" or fn.fnamemodify(name, ":~:.")
+  if vim.bo[buf].buftype == "quickfix" then label = vim.w[win].quickfix_title or "Quickfix" end
+  left[#left + 1] = { " " .. label, is_active and c.fg or c.dim }
+  if vim.bo[buf].modified then left[#left + 1] = { " ●", c.changed } end
+  if not is_active then return { left = left, right = right, bg = c.status, insert = c.insert } end
+  if vim.b[buf].gitsigns_head then left[#left + 1] = { "  " .. vim.b[buf].gitsigns_head, c.dim } end
+  local count = vim.diagnostic.count(buf)
+  if (count[1] or 0) > 0 then right[#right + 1] = { ("✗ %d  "):format(count[1]), c.error } end
+  if (count[2] or 0) > 0 then right[#right + 1] = { ("▲ %d  "):format(count[2]), c.warn } end
+  if vim.bo[buf].filetype ~= "" then right[#right + 1] = { vim.bo[buf].filetype .. "  ", c.dim } end
+  local cursor = api.nvim_win_get_cursor(win)
+  right[#right + 1] = { ("%d:%d "):format(cursor[1], cursor[2] + 1), c.fg }
+  return { left = left, right = right, bg = c.status, insert = c.insert }
+end
+
+-- Publishing -----------------------------------------------------------------
+
 local function publish()
-  active = current_view()
-  for id, win in pairs(windows) do
-    if api.nvim_win_is_valid(win) then
-      local buf = api.nvim_win_get_buf(win)
+  local win = api.nvim_get_current_win()
+  active = by_win[win] or active
+  if active and views[active] then views[active].used = vim.uv.now() end
+  for id, view in pairs(views) do
+    if valid(view.win) then
+      local buf = api.nvim_win_get_buf(view.win)
       local state = {
-        pid = vim.fn.getpid(), window = win, buffer = buf, primary = id == main,
-        path = api.nvim_buf_get_name(buf), cursor = api.nvim_win_get_cursor(win),
-        modified = vim.bo[buf].modified, active = active == id,
-        filetype = vim.bo[buf].filetype, buftype = vim.bo[buf].buftype,
-        colorscheme = vim.g.colors_name or "", lazyvim = _G.LazyVim ~= nil,
-        mode = api.nvim_get_mode().mode,
+        pid = pid, window = view.win, buffer = buf, path = api.nvim_buf_get_name(buf),
+        cursor = api.nvim_win_get_cursor(view.win), modified = vim.bo[buf].modified,
+        active = active == id, buftype = vim.bo[buf].buftype, filetype = vim.bo[buf].filetype,
+        mode = api.nvim_get_mode().mode, layer = view.layer and true or nil,
+        base = active == id and win ~= base and normal(win) or nil,
+        status = not view.layer and status(view.win, buf, active == id) or nil,
       }
-      if not vim.deep_equal(state, previous[id]) then
-        previous[id] = state
-        notify("state", id, state)
+      if not vim.deep_equal(state, view.state) then
+        view.state = state
+        notify(view.chan, "state", id, state)
       end
     end
+  end
+  -- Neovim moved to another pane by itself, for example to a definition.
+  if active ~= announced then
+    announced = active
+    if active then tell(active, { focus = true }) end
   end
 end
 
@@ -51,123 +142,447 @@ local function changed()
 end
 
 local function forget(id)
-  if windows[id] then external[windows[id]] = nil end
-  windows[id], previous[id] = nil, nil
-  if main == id then main = nil end
+  local view = views[id]
+  if not view then return end
+  if by_win[view.win] == id then by_win[view.win] = nil end
+  views[id] = nil
+  if view.layer then layers[view.layer] = nil end
   if active == id then active = nil end
 end
 
-local function focus(id)
-  local win = windows[id]
-  if not win or not api.nvim_win_is_valid(win) then return end
-  -- A floating UI (e.g. a picker) belongs to its originating view.
-  if current_view() ~= id then api.nvim_set_current_win(win) end
-  active = id
+-- Panes ----------------------------------------------------------------------
+
+local function open_window(buf, width, height)
+  -- A new window copies options from the current one. Start from the base so
+  -- that a pane does not inherit the look of a quickfix list or a diff.
+  local from = ensure_base()
+  if from then vim.cmd("noautocmd call nvim_set_current_win(" .. from .. ")") end
+  return api.nvim_open_win(buf, true, {
+    external = true, width = width, height = math.max(1, height), border = "none",
+  })
 end
 
-local function edit(id, path)
-  local win = windows[id]
-  if api.nvim_get_current_win() ~= win then api.nvim_set_current_win(win) end
-  local buf = vim.fn.bufadd(path)
-  if api.nvim_buf_is_loaded(buf) then
-    vim.bo[buf].buflisted = true
-    api.nvim_win_set_buf(win, buf)
-    return
+local function replaceable(buf)
+  return api.nvim_buf_get_name(buf) == "" and vim.bo[buf].buftype == "" and not vim.bo[buf].modified
+    and api.nvim_buf_line_count(buf) == 1 and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
+end
+
+local function edit(win, path, cursor)
+  local buf, old = fn.bufadd(path), api.nvim_win_get_buf(win)
+  vim.bo[buf].buflisted = true
+  api.nvim_set_current_win(win)
+  -- Unlike nvim_win_set_buf, :buffer lets SwapExists decide about swap files.
+  -- Recovery reports success as an error, hence the "!".
+  vim.cmd("silent! keepalt buffer " .. buf)
+  if cursor then pcall(api.nvim_win_set_cursor, win, cursor) end
+  if old ~= buf and api.nvim_buf_is_valid(old) and replaceable(old) and #fn.win_findbuf(old) == 0 then
+    api.nvim_buf_delete(old, {})
   end
-  api.nvim_cmd({
-    cmd = "edit", args = { path }, magic = { file = false, bar = false },
-    mods = { hide = true },
-  }, {})
+end
+
+-- A pane without a file continues with the last one that is not on screen.
+local function next_buffer()
+  local buffers = fn.getbufinfo({ buflisted = 1 })
+  table.sort(buffers, function(a, b) return a.lastused > b.lastused end)
+  local shown = {}
+  for _, view in pairs(views) do
+    if bridges[view.chan] and valid(view.win) then shown[api.nvim_win_get_buf(view.win)] = true end
+  end
+  for _, info in ipairs(buffers) do
+    if info.name ~= "" and not shown[info.bufnr] and vim.bo[info.bufnr].buftype == "" then return info.bufnr end
+  end
+  return api.nvim_create_buf(true, false)
+end
+
+-- The window of a pane that closed with its tab, or while no bridge listened.
+local function abandoned()
+  local found
+  for id, view in pairs(views) do
+    if not bridges[view.chan] and not view.layer and valid(view.win) then
+      if not found or (view.used or 0) > (views[found].used or 0) then found = id end
+    end
+  end
+  if not found then return end
+  local view = views[found]
+  forget(found)
+  return { win = view.win }
 end
 
 local function attach(req)
-  if req.primary then
-    main = req.id
-    local win = api.nvim_get_current_win()
-    for _, candidate in ipairs(api.nvim_tabpage_list_wins(0)) do
-      local config = api.nvim_win_get_config(candidate)
-      if config.relative == "" and not config.external then
-        win = candidate
-        if win == api.nvim_get_current_win() then break end
-      end
+  local id, view = req.id, views[req.id]
+  local same = req.pid == pid
+  if view and valid(view.win) then
+    view.chan, view.state = req.chan, nil
+    api.nvim_win_set_config(view.win, { width = req.width, height = math.max(1, req.height - 1) })
+  elseif req.token then
+    if not (same and layers[req.token]) then
+      notify(req.chan, "close", id)
+      return
     end
-    windows[main] = win
-    if req.path then edit(main, req.path) end
+    view = { win = open_window(scratch(), req.width, req.height), layer = req.token }
+  elseif same and valid(req.window) and not by_win[req.window] then
+    view = { win = req.window }
+    api.nvim_win_set_config(view.win, { width = req.width, height = math.max(1, req.height - 1) })
   else
-    local buf = req.buffer or vim.fn.bufadd(req.path)
-    vim.fn.bufload(buf)
-    vim.bo[buf].buflisted = true
-    local win = api.nvim_open_win(buf, true, { external = true, width = req.width, height = req.height })
-    windows[req.id], external[win] = win, req.id
+    local buf = same and req.buffer and api.nvim_buf_is_valid(req.buffer) and req.buffer
+    local path = not buf and req.path ~= "" and req.path or nil
+    view = not buf and not path and abandoned()
+    if view then
+      api.nvim_win_set_config(view.win, { width = req.width, height = math.max(1, req.height - 1) })
+    else
+      view = { win = open_window(buf or path and scratch() or next_buffer(), req.width, req.height - 1) }
+    end
+    if path then edit(view.win, path, req.cursor) end
   end
-  active = req.id
+  view.chan = req.chan
+  views[id], by_win[view.win] = view, id
+  api.nvim_set_current_win(view.win)
+  active, announced = id, id
 end
 
-function _G.rex_nvim_request(req)
-  local id = req.id
-  local win = windows[id]
+local function close(id)
+  local view = views[id]
+  forget(id)
+  if not view then return end
+  if view.layer then
+    for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+      if valid(win) and floating(win) then pcall(api.nvim_win_close, win, true) end
+    end
+  end
+  if valid(view.win) then pcall(api.nvim_win_hide, view.win) end
+end
+
+-- Convert an ordinary split into a Rex pane beside the pane it came from.
+local function adopt(win)
+  if not valid(win) or win == base or not normal(win) or by_win[win] then return end
+  if fn.getcmdwintype() ~= "" or not next(bridges) then return end
+  local id = active or next(views)
+  if not id then return end
+  local width, height = api.nvim_win_get_width(win), api.nvim_win_get_height(win)
+  local column = fn.winlayout()[1] == "col"
+  local share = column and height / vim.o.lines or width / vim.o.columns
+  local before = fn.win_screenpos(win)[column and 1 or 2] < fn.win_screenpos(base)[column and 1 or 2]
+  api.nvim_win_set_config(win, { external = true, width = width, height = height, border = "none" })
+  tell(id, { layout = {
+    kind = column and "below" or "right", window = win, pid = pid, before = before,
+    ratio = math.max(0.1, math.min(0.9, before and share or 1 - share)),
+  } })
+end
+
+-- A tabpage would carry every pane along and close them with it. Move its
+-- window to a Rex tab instead.
+local function adopt_tab()
+  local win = api.nvim_get_current_win()
+  if not normal(win) or #api.nvim_list_tabpages() == 1 then return end
+  local buf, id = api.nvim_win_get_buf(win), active or next(views)
+  base = win
+  vim.cmd("silent! tabonly!")
+  api.nvim_win_set_buf(base, scratch())
+  if id then tell(id, { layout = { kind = "tab", buffer = buf, pid = pid } }) end
+end
+
+-- Rex surfaces ---------------------------------------------------------------
+
+local function layout(spec)
+  local id = current_view()
+  if not id then return false end
+  spec.pid = pid
+  tell(id, { layout = spec })
+  return true
+end
+
+--- Show a file, or the current buffer, in another pane.
+---@param kind "right"|"below"|"tab"
+function M.open(kind, path)
+  local spec = { kind = kind }
+  if path and path ~= "" then
+    spec.path = fn.fnamemodify(path, ":p")
+  else
+    spec.buffer, spec.path = api.nvim_get_current_buf(), api.nvim_buf_get_name(0)
+    spec.cursor = api.nvim_win_get_cursor(0)
+  end
+  return layout(spec)
+end
+
+--- Run a command in a Rex terminal, which outlives Neovim. No command: a shell.
+---@param command? string[]
+---@param opts? { kind?: "below"|"right"|"tab"|"layer", cwd?: string, label?: string, keep?: boolean }
+function M.terminal(command, opts)
+  opts = opts or {}
+  return layout({
+    kind = opts.kind or "below", ratio = 0.7, label = opts.label,
+    terminal = { command = command, cwd = opts.cwd or fn.getcwd(), keep = opts.keep },
+  })
+end
+
+--- Run code that opens floating windows, such as a picker, in a floating Rex
+--- pane over the whole tab instead of inside the current pane.
+function M.layer(run)
+  token = token + 1
+  layers[token] = { run = run, origin = api.nvim_get_current_win() }
+  if not layout({ kind = "layer", token = token }) then
+    layers[token] = nil
+    run()
+  end
+end
+
+function M.tree() return layout({ kind = "tree" }) end
+function M.zoom() return layout({ kind = "zoom" }) end
+---@param direction "left"|"right"|"up"|"down"
+function M.navigate(direction) return layout({ kind = "navigate", direction = direction }) end
+
+local function finish_layer(id)
+  close(id)
+  broadcast("close", id)
+end
+
+local function start_layer(id)
+  local view = views[id]
+  local layer = view and layers[view.layer]
+  if not layer then return end
+  if valid(layer.origin) then
+    for _, other in pairs(views) do
+      if valid(other.win) then vim.w[other.win].snacks_main = other.win == layer.origin or nil end
+    end
+  end
+  local ok, err = pcall(layer.run)
+  if not ok then vim.notify(tostring(err), vim.log.levels.ERROR) end
+  -- The layer lasts as long as focus stays in the floats it opened. Pickers
+  -- open late, or not at all when they find nothing.
+  local seen, waited = false, 0
+  local timer = assert(vim.uv.new_timer())
+  timer:start(60, 60, vim.schedule_wrap(function()
+    if timer:is_closing() then return end
+    local float = floating(api.nvim_get_current_win())
+    seen, waited = seen or float, waited + 60
+    if views[id] and (float or not seen and waited < 3000 and ok) then return end
+    timer:close()
+    if not views[id] then return end
+    if valid(layer.origin) and by_win[api.nvim_get_current_win()] == id then
+      api.nvim_set_current_win(layer.origin)
+    end
+    finish_layer(id)
+    changed()
+  end))
+end
+
+-- Clipboard ------------------------------------------------------------------
+
+-- Rex copies to the clipboard of the computer showing the pane, which may not
+-- be this one. It cannot read that clipboard, so pasting uses the local tool
+-- if its content is newer than the last yank, and the yank otherwise.
+local yank = { lines = { "" }, type = "v" }
+local reader = fn.executable("pbpaste") == 1 and { "pbpaste" }
+  or vim.env.WAYLAND_DISPLAY and fn.executable("wl-paste") == 1 and { "wl-paste", "--no-newline" }
+  or vim.env.DISPLAY and fn.executable("xclip") == 1 and { "xclip", "-o", "-selection", "clipboard" }
+
+local function copy(lines, type)
+  local entry = { lines = lines, type = type }
+  yank = entry
+  if reader then
+    vim.system(reader, { timeout = 1000 }, function(result) entry.before = result.stdout end)
+  end
+  local id = current_view()
+  if id then tell(id, { copy = table.concat(lines, "\n") }) end
+end
+
+local function paste()
+  if reader then
+    local text = vim.system(reader, { timeout = 1000 }):wait().stdout or ""
+    local newer = text ~= yank.before and (yank.before or yank.lines[1] == "" and #yank.lines == 1)
+    if newer and text ~= "" and text ~= table.concat(yank.lines, "\n") then
+      return { vim.split(text, "\n", { plain = true }), "" }
+    end
+  end
+  return { yank.lines, yank.type }
+end
+
+vim.g.clipboard = {
+  name = "Rex", copy = { ["+"] = copy, ["*"] = copy }, paste = { ["+"] = paste, ["*"] = paste },
+}
+
+-- Requests from the bridge ---------------------------------------------------
+
+local files = dofile(dir .. "/files.lua")(function(data) broadcast("send", data) end)
+
+-- Windows whose Rex block closed while no bridge was listening.
+local function prune()
+  for id, view in pairs(views) do
+    if not bridges[view.chan] then close(id) end
+  end
+end
+
+function M.connect(chan)
+  for other in pairs(bridges) do
+    if not next(api.nvim_get_chan_info(other)) then bridges[other] = nil end
+  end
+  bridges[chan] = true
+  if vim.v.vim_did_enter == 0 then return false end
+  notify(chan, "send", { theme = colors })
+  vim.defer_fn(prune, 10000)
+  return true
+end
+
+function M.request(chan, req)
+  local id, view = req.id, views[req.id]
   if req.attach then
+    req.chan = chan
     attach(req)
+  elseif req.files then
+    files(id, req.files)
   elseif req.error then
     vim.notify(req.error, vim.log.levels.ERROR, { title = "rex.nvim" })
-  elseif not win then
+    if req.token and layers[req.token] then
+      local run = layers[req.token].run
+      layers[req.token] = nil
+      run()
+    end
+  elseif not view then
     return
   elseif req.close then
-    forget(id)
-    if not req.primary and api.nvim_win_is_valid(win) then api.nvim_win_hide(win) end
+    close(id)
+  elseif req.start then
+    vim.schedule(function() start_layer(id) end)
   elseif req.width then
-    if id ~= main then
-      api.nvim_win_set_config(win, { width = req.width, height = req.height })
+    if valid(view.win) then
+      local height = view.layer and req.height or req.height - 1
+      api.nvim_win_set_config(view.win, { width = req.width, height = math.max(1, height) })
     end
   elseif req.path then
-    if id == main and req.target and api.nvim_win_is_valid(req.target) then windows[id] = req.target end
-    edit(id, req.path)
-  else
-    focus(id)
+    edit(view.win, req.path)
+    active, announced = id, id
+  elseif req.focus and valid(view.win) then
+    -- A floating window, such as a picker, belongs to the pane it opened in.
+    if not (active == id and floating(api.nvim_get_current_win())) then api.nvim_set_current_win(view.win) end
+    active, announced = id, id
   end
   changed()
 end
 
--- Keep the user's :split, picker and plugin windows inside the main grid.
--- These explicit commands create Rex panes and can also show unnamed buffers.
-local function request_layout(kind, path)
-  local id = current_view()
-  if not id then return end
-  local spec = { kind = kind }
-  if path and path ~= "" then
-    spec.path = vim.fn.fnamemodify(path, ":p")
-  else
-    spec.path = api.nvim_buf_get_name(0)
-    if spec.path == "" then spec.buffer = api.nvim_get_current_buf() end
-  end
-  notify("layout", id, spec)
+-- The bridge calls this when a message has been on the status row for a while.
+function M.clear_message()
+  if api.nvim_get_mode().mode:match("^[niv]") then api.nvim_echo({ { "" } }, false, {}) end
 end
 
 for name, kind in pairs({ RexSplit = "below", RexVsplit = "right", RexTab = "tab" }) do
-  api.nvim_create_user_command(name, function(opts)
-    request_layout(kind, opts.fargs[1])
-  end, { nargs = "?", complete = "file" })
+  api.nvim_create_user_command(name, function(opts) M.open(kind, opts.fargs[1]) end,
+    { nargs = "?", complete = "file", desc = "Open in a Rex pane" })
 end
-api.nvim_create_user_command("RexTree", function() request_layout("tree") end, {})
+api.nvim_create_user_command("RexTree", M.tree, { desc = "Focus the project tree" })
+api.nvim_create_user_command("RexTerminal", function(opts)
+  local command = opts.args ~= "" and { vim.o.shell, "-c", opts.args } or nil
+  M.terminal(command, { label = opts.args ~= "" and opts.args or nil, keep = true })
+end, { nargs = "*", complete = "shellcmd", desc = "Run a command in a Rex terminal" })
+
+-- Events ---------------------------------------------------------------------
 
 local group = api.nvim_create_augroup("RexNvim", { clear = true })
-api.nvim_create_autocmd({
-  "BufEnter", "BufFilePost", "BufModifiedSet", "BufWinEnter", "ColorScheme",
-  "CursorMoved", "CursorMovedI", "FileType", "ModeChanged", "TabEnter", "WinEnter",
-}, { group = group, callback = changed })
-api.nvim_create_autocmd("WinClosed", {
-  group = group,
-  callback = function(ev)
-    local id = external[tonumber(ev.match)]
-    if id then
-      forget(id)
-      notify("close", id)
+local function on(event, callback, opts)
+  api.nvim_create_autocmd(event, vim.tbl_extend("force", { group = group, callback = callback }, opts or {}))
+end
+
+on({
+  "BufEnter", "BufFilePost", "BufModifiedSet", "BufWinEnter", "BufWritePost", "CursorMoved", "CursorMovedI",
+  "DiagnosticChanged", "FileType", "ModeChanged", "WinEnter",
+}, function() changed() end)
+on("User", function() changed() end, { pattern = "GitSignsUpdate" })
+on("ColorScheme", function()
+  colors = theme()
+  broadcast("send", { theme = colors })
+  changed()
+end)
+on("WinNew", function()
+  local win = api.nvim_get_current_win()
+  vim.schedule(function()
+    if #api.nvim_list_tabpages() > 1 then return end
+    ensure_base()
+    adopt(win)
+  end)
+end)
+on("TabNewEntered", function() vim.schedule(adopt_tab) end)
+on("WinEnter", function()
+  if api.nvim_get_current_win() ~= base then return end
+  -- Closing a pane can land in the hidden window. Continue in a visible one.
+  vim.schedule(function()
+    if api.nvim_get_current_win() ~= base then return end
+    local id = active and views[active] and active or next(views)
+    if id and valid(views[id].win) then api.nvim_set_current_win(views[id].win) end
+  end)
+end)
+on("WinClosed", function(ev)
+  local id = by_win[tonumber(ev.match)]
+  if id then
+    local chan = views[id].chan
+    forget(id)
+    notify(chan, "close", id)
+  end
+  changed()
+end)
+
+-- Crash recovery -------------------------------------------------------------
+
+-- A process that was just killed counts as running until it is reaped.
+local function swap_info(swap)
+  local info = fn.swapinfo(swap)
+  for _ = 1, 10 do
+    if (info.pid or 0) == 0 then break end
+    vim.uv.sleep(50)
+    info = fn.swapinfo(swap)
+  end
+  return info
+end
+
+-- Decide without asking: the question would block an editor no pane shows yet.
+on("SwapExists", function(ev)
+  local swap, name = vim.v.swapname, fn.fnamemodify(ev.file, ":t")
+  local info = swap_info(swap)
+  if (info.pid or 0) ~= 0 then
+    vim.v.swapchoice = "o"
+    vim.schedule(function()
+      vim.notify(name .. " is read-only: another Neovim has it open", vim.log.levels.WARN)
+    end)
+  elseif info.dirty == 1 then
+    vim.v.swapchoice = "r"
+    vim.schedule(function()
+      fn.delete(swap)
+      vim.notify("Recovered unsaved changes in " .. name)
+    end)
+  else
+    vim.v.swapchoice = "d"
+  end
+end)
+
+-- After a crash or a reboot, bring back every unsaved file of this project,
+-- including those that were not in a pane.
+local function recover()
+  local folder = vim.opt.directory:get()[1]:gsub("/+$", "")
+  local root = vim.uv.cwd() .. "/"
+  for name in vim.fs.dir(folder) do
+    local swap = folder .. "/" .. name
+    local info = fn.swapinfo(swap)
+    local file = info.fname and fn.fnamemodify(info.fname, ":p")
+    if file and vim.startswith(file, root) and fn.filereadable(file) == 1 and swap_info(swap).pid == 0 then
+      edit(base, file)
     end
-    changed()
-  end,
-})
-api.nvim_create_autocmd("VimEnter", {
-  group = group, once = true, callback = function()
-    vim.schedule(function() notify("ready") end)
-  end,
-})
+  end
+end
+
+on("VimEnter", function()
+  ensure_base()
+  vim.o.hidden = true
+  local first = api.nvim_win_get_buf(base)
+  recover()
+  api.nvim_win_set_buf(base, scratch())
+  if api.nvim_buf_is_valid(first) and replaceable(first) then api.nvim_buf_delete(first, {}) end
+  -- Each pane draws its own status line and shares that row with messages.
+  vim.o.hidden, vim.o.cmdheight, vim.o.laststatus = true, 1, 0
+  vim.o.showmode, vim.o.showcmd, vim.o.ruler = false, false, false
+  vim.schedule(function()
+    colors = theme()
+    broadcast("send", { theme = colors })
+    broadcast("ready")
+  end)
+end, { once = true, nested = true }) -- nested: recovered files need their own events
+on("VimLeavePre", function()
+  if vim.v.dying == 0 then broadcast("quit") end
+end)

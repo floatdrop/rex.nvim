@@ -1,168 +1,299 @@
 local layout = require("rex_nvim.layout")
-local copy_script = rex.fs.script_dir() .. "/copy.lua"
-local nvim = os.getenv("REX_NVIM_BINARY") or "nvim"
-local selected = rex.tui.style { fg = "#14191f", bg = "#9ddace", bold = true }
-local folder = rex.tui.style { fg = "#89bef1" }
+local plain = rex.tui.style {}
+local default = setmetatable({ selected = rex.tui.style { reverse = true } }, { __index = function() return plain end })
+local marks = { added = "A", changed = "M", removed = "D", error = "!" }
+local hint = "a add  r rename  d delete  ?"
+local help = {
+  "↵ l   open", "h     collapse", "v s t open right, below, in a tab", "a     add (end with / for a folder)",
+  "r     rename or move", "d     delete", "y     copy path", "u     upload from another computer", "R     reload",
+  "drag  move, or drop files to copy",
+}
 
-local function children(path, depth)
+local function parent(path) return path:match("^(.+)/[^/]+$") or "/" end
+local function name_of(path) return path:match("[^/]+$") or path end
+local function inside(path, folder) return path == folder or path:sub(1, #folder + 1) == folder .. "/" end
+
+local function list(tree, path, depth, rows)
   local entries, err = rex.fs.list(path)
-  if not entries then return nil, err end
+  if not entries then
+    if depth == 0 then tree.error = err end
+    return
+  end
   local items = {}
   for _, entry in ipairs(entries) do
-    if entry.kind == "file" or entry.kind == "directory" then
-      items[#items + 1] = {
-        path = path:gsub("/$", "") .. "/" .. entry.name,
-        name = entry.name, directory = entry.kind == "directory", depth = depth,
-      }
+    if entry.name ~= ".git" and entry.name ~= ".DS_Store" then
+      local item = { path = path:gsub("/$", "") .. "/" .. entry.name, name = entry.name, depth = depth }
+      local kind = entry.kind
+      if kind ~= "file" and kind ~= "directory" then
+        local target = rex.fs.stat(item.path)
+        kind = target and target.kind or "file"
+      end
+      item.directory = kind == "directory"
+      items[#items + 1] = item
     end
   end
   table.sort(items, function(a, b)
     if a.directory ~= b.directory then return a.directory end
-    return a.name < b.name
+    return a.name:lower() < b.name:lower()
   end)
-  return items
-end
-
-local function toggle(tree, node)
-  local rows = tree.rows
-  if node.expanded then
-    while rows[tree.row + 1] and rows[tree.row + 1].depth > node.depth do
-      table.remove(rows, tree.row + 1)
-    end
-  else
-    local items, err = children(node.path, node.depth + 1)
-    if not items then tree.error = err return end
-    for i, item in ipairs(items) do table.insert(rows, tree.row + i, item) end
-  end
-  node.expanded = not node.expanded
-end
-
--- Only split an editor belonging to this tree and still in its Rex tab.
-local function open(self, file, key, send)
-  local session = self.options.session_id
-  local result, err = rex.call("session.list_blocks", { session_id = session })
-  if not result then return nil, err end
-  local tree_window
-  for _, block in ipairs(result.blocks) do
-    if block.block_id == self.id then tree_window = block.window_id end
-  end
-  local anchor = self.id
-  for _, block in ipairs(result.blocks) do
-    local id = block.block_id
-    local view = self.cache.editor.views[id]
-    if view and block.window_id then
-      if key == "enter" and view.cache.path == file.path then
-        return layout.focus(session, id)
-      end
-      if block.window_id == tree_window then anchor = id end
-    end
-  end
-  local main = self.cache.editor.main
-  if key == "enter" and main and (not main.cache.path or main.cache.path == "") then
-    send(main, { path = file.path })
-    return layout.focus(session, main.id)
-  end
-  return layout.open(session, self.options.editor_id, anchor, {
-    path = file.path, primary = not main, kind = key == "t" and "tab" or "right",
-    ratio = anchor == self.id and 0.23 or 0.5,
-  })
-end
-
-local function load_folder(tree, path)
-  local rows, err = children(path, 0)
-  tree.error = err
-  if rows then tree.rows, tree.root, tree.row, tree.first = rows, path, 1, 1 end
-end
-
-local function node_at(tree, at)
-  if not at or type(at.y) ~= "number" or not tree.height or at.y < 0 or at.y >= tree.height then return end
-  return tree.rows[tree.first + at.y]
-end
-
-local function destination(tree, at)
-  local node = node_at(tree, at)
-  if not node then return tree.root end
-  if node.directory then return node.path end
-  return node.path:match("^(.+)/[^/]+$") or "/"
-end
-
-local function reveal(tree, folder, path)
-  local expanded = { [folder] = true }
-  for _, node in ipairs(tree.rows) do
-    if node.expanded then expanded[node.path] = true end
-  end
-  load_folder(tree, tree.root)
-  if tree.error then return end
-  local selected_row = 1
-  local i = 1
-  while i <= #tree.rows do
-    local node = tree.rows[i]
-    if node.directory and expanded[node.path] then
-      tree.row = i
-      toggle(tree, node)
-    end
-    if node.path == path then selected_row = i end
-    i = i + 1
-  end
-  tree.row = selected_row
-end
-
-local function drop(self, items, at)
-  local tree = self.cache
-  tree.pressed = nil
-  -- Resolve the row once: inserting the first file can shift the remaining
-  -- targets in a multi-file drop.
-  local folder = destination(tree, at) or self.options.root
-  local files = {}
   for _, item in ipairs(items) do
-    if item.kind == "file" then files[#files + 1] = item.path end
+    rows[#rows + 1] = item
+    if item.directory and tree.expanded[item.path] then list(tree, item.path, depth + 1, rows) end
   end
-  if #files == 0 then
-    if items[1].kind == "directory" then load_folder(tree, items[1].path) end
-    self:redraw()
-    return
+end
+
+return function(plugin)
+  local function files(self, request)
+    plugin.send(self, { files = request, global = true })
   end
-  local result, err = rex.exec({ nvim, "--clean", "-i", "NONE", "-l", copy_script, folder, unpack(files) })
-  if result and result.ok then
-    local copied, decode_err = rex.json.decode(result.stdout)
-    tree.error = decode_err
-    if copied then
-      if copied.first then reveal(tree, folder, copied.first) end
-      tree.error = copied.error or tree.error
+
+  local function watch(self)
+    local tree, dirs = self.cache, { self.options.root }
+    for _, row in ipairs(tree.rows) do
+      if row.directory and tree.expanded[row.path] then dirs[#dirs + 1] = row.path end
     end
-  else
-    tree.error = err or (result and result.stderr) or "Copy failed"
+    files(self, { watch = dirs })
+    tree.watched = table.concat(dirs, "\n")
   end
-  self:redraw()
-end
 
-local function move(tree, delta)
-  tree.row = math.max(1, math.min(#tree.rows, tree.row + delta))
-end
+  -- Read the visible folders again, keeping the selection on the same item.
+  local function build(self, select)
+    local tree, rows = self.cache, {}
+    local current = tree.rows[tree.row]
+    select = select or current and current.path
+    list(tree, self.options.root, 0, rows)
+    tree.rows = rows
+    tree.row = math.max(1, math.min(tree.row, #rows))
+    for i, row in ipairs(rows) do
+      if row.path == select then tree.row = i end
+    end
+    local dirs, expanded = { self.options.root }, {}
+    for _, row in ipairs(rows) do
+      if row.directory and tree.expanded[row.path] then
+        dirs[#dirs + 1], expanded[#expanded + 1] = row.path, row.path
+      end
+    end
+    self.state.expanded = expanded
+    self.state.selected = rows[tree.row] and rows[tree.row].path
+    if table.concat(dirs, "\n") ~= tree.watched then watch(self) end
+    self:redraw()
+  end
 
-local function drag(self, args)
-  local tree = self.cache
-  local node = node_at(tree, args.at)
-  if not node then return {} end
-  tree.pressed = nil
-  return { items = { {
-    kind = node.directory and "directory" or "file", name = node.name, path = node.path,
-  } } }
-end
+  local function reveal(self, path)
+    if not inside(path, self.options.root) then return end
+    local folder = parent(path)
+    while inside(folder, self.options.root) and folder ~= self.options.root do
+      self.cache.expanded[folder] = true
+      folder = parent(folder)
+    end
+    build(self, path)
+  end
 
-return function(editor_for, release, send, drop_method)
-  local function activate(self, key)
+  local function prompt(self, label, text, submit)
+    self.cache.prompt = { label = label, field = rex.tui.field { text = text }, submit = submit }
+  end
+
+  local function confirm(self, question, request)
+    prompt(self, question .. "? y/n ", "", function(text)
+      if text:lower() == "y" then files(self, request) end
+    end)
+    self.cache.prompt.confirm = true
+  end
+
+  local function receive(self, message)
+    local tree = self.cache
+    if message.git then tree.git = message.git end
+    if message.error then tree.error = message.error end
+    if message.forever then
+      confirm(self, "no trash, erase " .. name_of(message.forever), { op = "delete", path = message.forever, forever = true })
+      self:redraw()
+    end
+    if message.reveal then
+      tree.error = nil
+      reveal(self, message.reveal)
+    elseif message.changed then
+      build(self)
+    end
+    self:redraw()
+  end
+
+  local function toggle(self, node, expand)
+    local tree = self.cache
+    if expand == nil then expand = not tree.expanded[node.path] end
+    tree.expanded[node.path] = expand or nil
+    build(self)
+  end
+
+  -- Return the pane a click should use: the active one if it is in this tab.
+  local function panes(self)
+    local editor = self.cache.editor
+    local result, err = rex.call("session.list_blocks", { session_id = self.options.session_id })
+    if not result then return nil, err end
+    local here, target
+    for _, block in ipairs(result.blocks) do
+      if block.block_id == self.id then here = block.window_id end
+    end
+    for _, block in ipairs(result.blocks) do
+      local view = editor.views[block.block_id]
+      if view and block.window_id == here and not view.options.token then
+        local state = view.cache.frame and view.cache.frame.state
+        if not target or state and state.active then target = view end
+      end
+    end
+    return target
+  end
+
+  local function open(self, node, kind)
+    local session, editor = self.options.session_id, self.cache.editor
+    if not kind then
+      for id, view in pairs(editor.views) do
+        if view.state.path == node.path then return layout.focus(session, id) end
+      end
+    end
+    local target, err = panes(self)
+    if err then return nil, err end
+    if target and not kind then
+      plugin.send(target, { path = node.path })
+      return layout.focus(session, target.id)
+    end
+    return layout.open(session, self.options.editor_id, target and target.id or self.id, {
+      path = node.path, kind = kind or "right", ratio = not target and 0.2 or 0.5,
+    })
+  end
+
+  local actions = {}
+
+  local function activate(self, kind)
     local tree = self.cache
     local node = tree.rows[tree.row]
     if not node then return end
-    tree.error = nil
     if node.directory then
-      if key == "enter" or key == "l" and not node.expanded or key == "h" and node.expanded then
-        toggle(tree, node)
+      if not kind then toggle(self, node) end
+      return
+    end
+    local _, err = open(self, node, kind)
+    tree.error = err
+  end
+
+  local function move_row(self, delta)
+    local tree = self.cache
+    tree.row = math.max(1, math.min(#tree.rows, tree.row + delta))
+    self.state.selected = tree.rows[tree.row] and tree.rows[tree.row].path
+  end
+
+  local function folder_of(self, node)
+    if not node then return self.options.root end
+    return node.directory and node.path or parent(node.path)
+  end
+
+  function actions.j(self) move_row(self, 1) end
+  function actions.k(self) move_row(self, -1) end
+  actions.down, actions.up = actions.j, actions.k
+  function actions.enter(self) activate(self) end
+  function actions.v(self) activate(self, "right") end
+  function actions.s(self) activate(self, "below") end
+  function actions.t(self) activate(self, "tab") end
+  function actions.R(self) build(self) end
+  actions["?"] = function(self) self.cache.help = true end
+
+  function actions.l(self, node)
+    if node and not (node.directory and self.cache.expanded[node.path]) then activate(self) end
+  end
+
+  function actions.h(self, node)
+    if not node then return end
+    if node.directory and self.cache.expanded[node.path] then return toggle(self, node, false) end
+    for i, row in ipairs(self.cache.rows) do
+      if row.path == parent(node.path) then self.cache.row = i end
+    end
+  end
+
+  function actions.y(self, node)
+    if not node then return end
+    self:copy(node.path)
+    self.cache.error = "Copied " .. node.name
+  end
+
+  function actions.a(self, node)
+    local folder = node and node.directory and self.cache.expanded[node.path] and node.path
+      or node and parent(node.path) or self.options.root
+    prompt(self, "add: ", "", function(text)
+      files(self, { op = "create", path = folder .. "/" .. text })
+    end)
+  end
+
+  function actions.r(self, node)
+    if not node then return end
+    prompt(self, "rename: ", node.name, function(text)
+      local target = text:sub(1, 1) == "/" and text or parent(node.path) .. "/" .. text
+      files(self, { op = "move", from = node.path, to = target })
+    end)
+  end
+
+  function actions.d(self, node)
+    if not node then return end
+    confirm(self, "delete " .. node.name, { op = "delete", path = node.path })
+  end
+
+  -- Only Rex's own blocks can receive a file from another computer. Its file
+  -- browser does, so open one on the selected folder.
+  function actions.u(self, node)
+    local _, err = layout.open(self.options.session_id, self.options.editor_id, self.id, {
+      kind = "layer", block = rex.layout.block {
+        flavor = "com.superlogical.fs.browser", options = { working_dir = folder_of(self, node) },
+      },
+    })
+    self.cache.error = err
+  end
+
+  local function node_at(tree, at)
+    if not at or type(at.y) ~= "number" or not tree.height or at.y < 0 or at.y >= tree.height then return end
+    return tree.rows[tree.first + at.y]
+  end
+
+  local function drop(self, items, at, elsewhere)
+    local tree = self.cache
+    local folder = folder_of(self, node_at(tree, at))
+    local dragged = tree.dragged
+    tree.pressed, tree.dragged, tree.error = nil, nil, nil
+    local paths = {}
+    for _, item in ipairs(items) do
+      if item.path and item.path == dragged then
+        if parent(dragged) ~= folder then
+          files(self, { op = "move", from = dragged, to = folder .. "/" .. name_of(dragged) })
+        end
+      elseif item.path then
+        paths[#paths + 1] = item.path
       end
-    elseif key ~= "h" then
-      local _, err = open(self, node, key == "l" and "enter" or key, send)
-      tree.error = err
+    end
+    if #paths > 0 then files(self, { op = "copy", paths = paths, folder = folder }) end
+    if elsewhere then tree.error = "From another computer: press u, drop there" end
+    self:redraw()
+  end
+
+  local function drag(self, args)
+    local tree = self.cache
+    local node = node_at(tree, args.at)
+    if not node then return {} end
+    tree.pressed, tree.dragged = nil, node.path
+    return { items = { {
+      kind = node.directory and "directory" or "file", name = node.name, path = node.path,
+    } } }
+  end
+
+  local function prompt_key(self, event)
+    local tree = self.cache
+    local input = tree.prompt
+    if event.key == "escape" then
+      tree.prompt = nil
+    elseif input.confirm then
+      tree.prompt = nil
+      input.submit(event.text or event.key)
+    elseif event.key == "enter" then
+      tree.prompt = nil
+      if input.field.text ~= "" then input.submit(input.field.text) end
+    else
+      input.field:key(event)
     end
   end
 
@@ -172,75 +303,109 @@ return function(editor_for, release, send, drop_method)
     options = {
       type = "object", required = { "root", "editor_id", "session_id" },
       properties = {
-        root = { type = "string" },
-        editor_id = { type = "string" },
-        session_id = { type = "string" },
+        root = { type = "string" }, editor_id = { type = "string" }, session_id = { type = "string" },
       },
     },
     create = function(self)
       local tree = self.cache
-      tree.editor = editor_for(self.options.editor_id)
+      tree.editor = plugin.editor_for(self.options.editor_id)
       tree.editor.tree = self
-      tree.rows, tree.first, tree.row = {}, 1, 1
-      load_folder(tree, self.options.root)
+      tree.rows, tree.first, tree.row, tree.git, tree.expanded = {}, 1, 1, {}, {}
+      tree.receive, tree.follow, tree.watch = receive, reveal, watch
+      for _, path in ipairs(self.state.expanded or {}) do tree.expanded[path] = true end
+      build(self, self.state.selected)
     end,
     close = function(self)
       local editor = self.cache.editor
       editor.tree = nil
-      release(editor)
+      plugin.release(editor)
     end,
     methods = {
       drag = {
         args = { type = "object", properties = { at = { type = "object" } } },
         run = drag,
       },
-      drop = drop_method(drop),
+      drop = plugin.drop_method(drop),
+      state = {
+        description = "Visible files with their git status, the selected path, and the last message.",
+        run = function(self)
+          local tree, rows = self.cache, rex.json.array({})
+          for i, row in ipairs(tree.rows) do
+            rows[i] = {
+              path = row.path, directory = row.directory, status = tree.git[row.path],
+              expanded = row.directory and tree.expanded[row.path] or nil,
+            }
+          end
+          return { root = self.options.root, rows = rows, selected = self.state.selected, message = tree.error }
+        end,
+      },
     },
     on = {
-      mouse = function(self, ev)
+      paste = function(self, event)
+        local input = self.cache.prompt
+        if input and not input.confirm then input.field:insert((event.text:gsub("%c", ""))) end
+      end,
+      mouse = function(self, event)
         local tree = self.cache
-        if ev.kind == "wheel" then
-          move(tree, (ev.dy or 0) * 3)
-          return
-        end
-        if ev.button ~= "left" then return end
-        local row = tree.first + ev.y - 1
-        if ev.kind == "press" and ev.y <= tree.height and tree.rows[row] then
-          tree.row, tree.pressed = row, row
-        elseif ev.kind == "release" then
+        if event.kind == "wheel" then return move_row(self, (event.dy or 0) * 3) end
+        if event.button ~= "left" then return end
+        local row = tree.first + event.y - 1
+        if event.kind == "press" and event.y <= tree.height and tree.rows[row] then
+          tree.row, tree.pressed, tree.prompt, tree.help = row, row, nil, nil
+        elseif event.kind == "release" then
           local pressed = tree.pressed
           tree.pressed = nil
-          if pressed == row then activate(self, "enter") end
-        elseif ev.kind == "move" then
+          if pressed == row then activate(self) end
+        elseif event.kind == "move" then
           tree.pressed = nil
         end
       end,
     },
-    key = function(self, ev)
-      local tree, key = self.cache, ev.key
-      if key == "j" or key == "down" then
-        move(tree, 1)
-      elseif key == "k" or key == "up" then
-        move(tree, -1)
-      elseif key == "r" then
-        load_folder(tree, tree.root or self.options.root)
-      elseif key == "enter" or key == "l" or key == "h" or key == "v" or key == "t" then
-        activate(self, key)
-      end
+    key = function(self, event)
+      local tree = self.cache
+      if tree.prompt then return prompt_key(self, event) end
+      tree.error, tree.help = nil, nil
+      local key = event.text and event.text ~= "" and event.text or event.key
+      local action = actions[key] or actions[event.key]
+      if action then action(self, tree.rows[tree.row]) end
     end,
     draw = function(self, frame)
-      local tree = self.cache
+      local tree, theme = self.cache, self.cache.editor.theme or default
+      local width = frame.width
       tree.height = math.max(0, frame.height - 1)
       tree.first = math.max(1, math.min(tree.first, tree.row, #tree.rows - tree.height + 1), tree.row - tree.height + 1)
-      for i = tree.first, math.min(#tree.rows, tree.first + tree.height - 1) do
-        local node = tree.rows[i]
-        local marker = node.directory and (node.expanded and "▾ " or "▸ ") or "  "
-        local label = string.rep("  ", node.depth) .. marker .. node.name:gsub("%c", "?")
-        if i == tree.row then label = selected(rex.text.pad(label, frame.width))
-        elseif node.directory then label = folder(label) end
-        frame:print(1, i - tree.first + 1, label)
+      for line = 1, tree.height do
+        local node = tree.rows[tree.first + line - 1]
+        local text, style = "", theme.file
+        if tree.help then
+          text = help[line] and " " .. help[line] or ""
+        elseif node then
+          local status = tree.git[node.path]
+          local marker = node.directory and (tree.expanded[node.path] and "▾ " or "▸ ") or "  "
+          text = " " .. ("  "):rep(node.depth) .. marker .. node.name:gsub("%c", "?")
+          if marks[status] and not node.directory then
+            text = rex.text.pad(rex.text.truncate(text, width - 3), width - 2) .. marks[status]
+          end
+          style = tree.first + line - 1 == tree.row and theme.selected
+            or node.path == tree.editor.active_path and theme.active
+            or status and theme[status] or node.directory and theme.directory or theme.file
+        end
+        frame:print(1, line, style(rex.text.pad(rex.text.truncate(text, width), width)))
       end
-      frame:print(1, frame.height, tree.error or tree.editor.error or "↵ open  v split  t tab")
+      local input = tree.prompt
+      if input then
+        local bar = frame:cut_bottom(1)
+        local label = rex.text.truncate(" " .. input.label, width)
+        bar:print(1, 1, theme.prompt(rex.text.pad(label, width)))
+        if not input.confirm then
+          bar:cut_left(rex.text.width(label))
+          bar:field(input.field)
+        end
+        return
+      end
+      local failure = tree.error or tree.editor.error
+      local text = rex.text.truncate(" " .. (failure or hint), width)
+      frame:print(1, frame.height, (failure and theme.prompt or theme.status)(rex.text.pad(text, width)))
     end,
   }
 end

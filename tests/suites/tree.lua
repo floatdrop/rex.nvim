@@ -1,0 +1,142 @@
+local T = ...
+local function git(...)
+  local result = vim.system({ "git", "-C", T.root, "-c", "user.name=t", "-c", "user.email=t@example.com", ... }, { text = true }):wait()
+  assert(result.code == 0, result.stderr)
+end
+T.write(T.root .. "/src/one.txt", { "one" })
+T.write(T.root .. "/src/deep/two.txt", { "two" })
+T.write(T.root .. "/notes.txt", { "notes" })
+T.write(T.root .. "/.gitignore", { "*.log" })
+git("init", "-q")
+git("add", ".")
+git("commit", "-qm", "first")
+
+local function read(path) return uv.fs_stat(T.root .. "/" .. path) and vim.fn.readfile(T.root .. "/" .. path)[1] end
+uv = vim.uv
+local tab = T.open()
+local tree, view = tab.tree, tab.view
+local function find(path)
+  for i, row in ipairs(T.state(tree).rows) do
+    if row.path == T.root .. "/" .. path then return i - 1, row end
+  end
+end
+local function row(path) return T.wait(path .. " in the tree", function() return (find(path)) end) end
+local function status(path) return select(2, find(path)).status end
+local function message(text) return (T.state(tree).message or ""):find(text, 1, true) end
+local function select_row(path)
+  local target = row(path)
+  T.wait("the selection", function()
+    local selected = T.state(tree).selected
+    local current = selected and find(selected:sub(#T.root + 2))
+    if current == target then return true end
+    T.key(tree, current and current > target and "k" or "j")
+  end)
+end
+T.ex(view, "let g:rex_trash = 'rm'")
+
+select_row("notes.txt")
+T.key(tree, "enter")
+T.wait("the file in the active pane", function() return T.state(view).path == T.root .. "/notes.txt" end)
+T.equal(#T.blocks("nvim.view"), 1, "Opening a file uses the active pane")
+T.focus(tree)
+T.key(tree, "v")
+T.new_block("nvim.view", { view })
+T.pass("enter opens in the active pane, v in a split")
+
+T.ex(view, "edit src/deep/two.txt")
+T.wait("the tree to follow", function() return T.state(tree).selected == T.root .. "/src/deep/two.txt" end)
+T.wait("the screen", function() return T.screen(tree):find("▾ deep%s+two.txt") end)
+T.pass("the tree reveals the file being edited")
+
+T.write(T.root .. "/outside.txt", { "made by another program" })
+row("outside.txt")
+T.wait("its git status", function() return status("outside.txt") == "added" end)
+T.write(T.root .. "/notes.txt", { "changed" })
+T.wait("a changed file", function() return status("notes.txt") == "changed" end)
+T.pass("outside changes and git status show up on their own")
+
+select_row("notes.txt")
+T.key(tree, "a")
+T.type(tree, "new/file.txt")
+T.key(tree, "enter")
+T.wait("a new file", function() return uv.fs_stat(T.root .. "/new/file.txt") end)
+row("new/file.txt")
+
+T.ex(view, "edit notes.txt")
+T.wait("the file", function() return T.state(view).path == T.root .. "/notes.txt" end)
+select_row("notes.txt")
+T.key(tree, "r")
+T.key(tree, unpack(vim.fn["repeat"]({ "backspace" }, #"notes.txt")))
+T.type(tree, "renamed.txt")
+T.key(tree, "enter")
+T.wait("the open buffer to follow the rename", function() return T.state(view).path == T.root .. "/renamed.txt" end)
+assert(not read("notes.txt") and read("renamed.txt") == "changed")
+T.type(view, "Iedited ")
+T.key(view, "escape")
+T.ex(view, "write")
+T.wait("saving under the new name", function() return read("renamed.txt") == "edited changed" end)
+assert(not read("notes.txt"), "The old name must not come back")
+
+T.key(view, "x")
+T.wait("an unsaved change", function() return T.state(view).modified end)
+select_row("renamed.txt")
+T.key(tree, "r")
+T.type(tree, "x")
+T.key(tree, "enter")
+T.wait("a refusal", function() return message("Save renamed.txt first") end)
+T.key(view, "u")
+
+select_row("outside.txt")
+T.key(tree, "d")
+T.key(tree, "n")
+vim.wait(200)
+assert(read("outside.txt"), "Deleting asks first")
+T.key(tree, "d")
+T.key(tree, "y")
+T.wait("the file to go", function() return not read("outside.txt") end)
+T.pass("add, rename and delete, with open buffers following")
+
+T.write(T.root .. "/gone.txt", { "x" })
+T.ex(view, "let g:rex_trash = v:false")
+T.wait("no trash", function() return T.lua("return vim.g.rex_trash == false") end)
+select_row("gone.txt")
+for _, answer in ipairs({ "n", "y" }) do
+  T.key(tree, "d")
+  T.key(tree, "y")
+  T.wait("a second question", function() return T.screen(tree):find("erase gone.txt", 1, true) end)
+  assert(read("gone.txt"), "Kept until the second answer")
+  T.key(tree, answer)
+  T.wait("the question to close", function() return not T.screen(tree):find("erase gone.txt", 1, true) end)
+end
+T.wait("the file to go", function() return not read("gone.txt") end)
+T.pass("without a trash, deleting asks once more and says so")
+
+local drag = T.call(tree, "drag", { at = { x = 3, y = row("renamed.txt") } })
+T.call(tree, "drop", { at = { x = 3, y = row("src") }, items = drag.items })
+T.wait("the dragged file to move", function() return read("src/renamed.txt") and not read("renamed.txt") end)
+T.wait("its buffer to follow", function() return T.state(view).path == T.root .. "/src/renamed.txt" end)
+
+local incoming = T.dir .. "/incoming"
+T.write(incoming .. "/folder/inner.txt", { "from Finder" })
+local bytes = "a\0b\255c"
+local binary = assert(io.open(incoming .. "/sample #1.bin", "wb"))
+binary:write(bytes)
+binary:close()
+T.call(tree, "drop", { at = { x = 3, y = row("src") }, items = {
+  { kind = "directory", path = incoming .. "/folder" }, { kind = "file", path = incoming .. "/sample #1.bin" } } })
+T.wait("copies", function() return read("src/folder/inner.txt") and uv.fs_stat(T.root .. "/src/sample #1.bin") end)
+local copy = assert(io.open(T.root .. "/src/sample #1.bin", "rb"))
+T.equal(copy:read("*a"), bytes, "Binary content")
+copy:close()
+assert(uv.fs_stat(incoming .. "/folder/inner.txt"), "The original stays")
+T.write(incoming .. "/folder/inner.txt", { "do not replace" })
+T.call(tree, "drop", { at = { x = 3, y = row("src") }, items = { { kind = "directory", path = incoming .. "/folder" } } })
+T.wait("a conflict", function() return message("Exists: folder") end)
+T.equal(read("src/folder/inner.txt"), "from Finder", "Existing files are kept")
+T.pass("dragging inside the tree moves, dropping from outside copies files and folders")
+
+T.call(tree, "drop", { items = { { kind = "file", name = "laptop.txt", size = 3 } } })
+T.wait("an explanation", function() return message("another computer") end)
+T.key(tree, "u")
+T.wait("Rex's file browser", function() return #T.blocks("fs.browser") == 1 end)
+T.pass("a file from another computer is explained and handed to Rex's file browser")
