@@ -58,7 +58,7 @@ Without `root`, it opens the git repository that the focused pane is in. The fir
 | --- | --- |
 | `Space Space`, `Cmd-P` | Find a file |
 | `Space /`, `Cmd-Shift-F` | Search in the project |
-| `Cmd-Shift-P` | Commands |
+| `Space :` | Commands |
 | `Cmd-S`, `Cmd-Z`, `Cmd-/` | Save, undo, comment |
 | `gd`, `gr`, `K` | Definition, references, documentation |
 | `Space c a`, `Space c r` | Code action, rename symbol |
@@ -68,7 +68,7 @@ Without `root`, it opens the git repository that the focused pane is in. The fir
 | `Space e` | Go to the tree |
 | `Space w v`, `Space w s`, `Space w z` | Split right, split below, zoom |
 
-A `Cmd` key only arrives if the Rex app does not use it itself.
+Rex uses `Cmd-P` and `Cmd-/` too, for Go to Anything and the sidebar. They go to the editor while one is focused, and work as usual everywhere else. To leave them to Rex, use `require("rex_nvim.setup") { keys = false }`. A shortcut that you set in the app's own settings always wins. Other `Cmd` keys that Rex uses, such as `Cmd-Shift-P`, stay with Rex.
 
 In the tree:
 

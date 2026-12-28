@@ -246,6 +246,15 @@ return function(plugin)
     self.cache.error = err
   end
 
+  -- The last mouse and drag events, for the state method. What an app sends
+  -- while dragging is not documented and cannot be seen otherwise.
+  local function note(tree, text)
+    local trace = tree.trace
+    if trace[#trace] == text then return end
+    trace[#trace + 1] = text
+    if #trace > 30 then table.remove(trace, 1) end
+  end
+
   local function node_at(tree, at)
     if not at or type(at.y) ~= "number" or not tree.height or at.y < 0 or at.y >= tree.height then return end
     return tree.rows[tree.first + at.y]
@@ -255,6 +264,7 @@ return function(plugin)
     local tree = self.cache
     local folder = folder_of(self, node_at(tree, at))
     local dragged = tree.dragged
+    note(tree, "drop " .. #items .. (at and "" or " without a position"))
     tree.pressed, tree.dragged, tree.error = nil, nil, nil
     local paths = {}
     for _, item in ipairs(items) do
@@ -271,11 +281,27 @@ return function(plugin)
     self:redraw()
   end
 
+  -- Rex may offer a drag to other panes and apps only. A drag that ends in the
+  -- tree it began in arrives as mouse events instead, unless Rex took it over.
+  local function carry(self, event)
+    local tree = self.cache
+    local inside_tree = event.x >= 1 and event.x <= (tree.width or 0) and event.y >= 1 and event.y <= tree.height
+    local target = inside_tree and folder_of(self, tree.rows[tree.first + event.y - 1])
+    if target and (target == parent(tree.carried) or inside(target, tree.carried)) then target = nil end
+    if event.kind == "move" then
+      tree.target = target
+    else
+      if target then files(self, { op = "move", from = tree.carried, to = target .. "/" .. name_of(tree.carried) }) end
+      tree.carried, tree.target = nil, nil
+    end
+  end
+
   local function drag(self, args)
     local tree = self.cache
     local node = node_at(tree, args.at)
     if not node then return {} end
-    tree.pressed, tree.dragged = nil, node.path
+    tree.pressed, tree.carried, tree.target, tree.dragged = nil, nil, nil, node.path
+    note(tree, "drag")
     return { items = { {
       kind = node.directory and "directory" or "file", name = node.name, path = node.path,
     } } }
@@ -310,7 +336,7 @@ return function(plugin)
       local tree = self.cache
       tree.editor = plugin.editor_for(self.options.editor_id)
       tree.editor.tree = self
-      tree.rows, tree.first, tree.row, tree.git, tree.expanded = {}, 1, 1, {}, {}
+      tree.rows, tree.first, tree.row, tree.git, tree.expanded, tree.trace = {}, 1, 1, {}, {}, {}
       tree.receive, tree.follow, tree.watch = receive, reveal, watch
       for _, path in ipairs(self.state.expanded or {}) do tree.expanded[path] = true end
       build(self, self.state.selected)
@@ -336,7 +362,8 @@ return function(plugin)
               expanded = row.directory and tree.expanded[row.path] or nil,
             }
           end
-          return { root = self.options.root, rows = rows, selected = self.state.selected, message = tree.error }
+          return { root = self.options.root, rows = rows, selected = self.state.selected, message = tree.error,
+            trace = rex.json.array(tree.trace) }
         end,
       },
     },
@@ -350,20 +377,35 @@ return function(plugin)
         if event.kind == "wheel" then return move_row(self, (event.dy or 0) * 3) end
         if event.button ~= "left" then return end
         local row = tree.first + event.y - 1
-        if event.kind == "press" and event.y <= tree.height and tree.rows[row] then
-          tree.row, tree.pressed, tree.prompt, tree.help = row, row, nil, nil
+        note(tree, event.kind .. " " .. event.y)
+        if event.kind == "press" then
+          tree.pressed, tree.carried, tree.target, tree.dragged = nil, nil, nil, nil
+          if event.y <= tree.height and tree.rows[row] then
+            tree.row, tree.pressed, tree.prompt, tree.help = row, row, nil, nil
+          end
+        elseif tree.carried then
+          carry(self, event)
         elseif event.kind == "release" then
           local pressed = tree.pressed
           tree.pressed = nil
           if pressed == row then activate(self) end
-        elseif event.kind == "move" then
+        elseif event.kind == "move" and tree.pressed and tree.pressed ~= row then
+          local node = tree.rows[tree.pressed]
           tree.pressed = nil
+          if node and not tree.dragged then
+            tree.carried, tree.error = node.path, nil
+            carry(self, event)
+          end
         end
       end,
     },
     key = function(self, event)
       local tree = self.cache
       if tree.prompt then return prompt_key(self, event) end
+      if tree.carried and event.key == "escape" then
+        tree.carried, tree.target = nil, nil
+        return
+      end
       tree.error, tree.help = nil, nil
       local key = event.text and event.text ~= "" and event.text or event.key
       local action = actions[key] or actions[event.key]
@@ -372,7 +414,7 @@ return function(plugin)
     draw = function(self, frame)
       local tree, theme = self.cache, self.cache.editor.theme or default
       local width = frame.width
-      tree.height = math.max(0, frame.height - 1)
+      tree.width, tree.height = width, math.max(0, frame.height - 1)
       tree.first = math.max(1, math.min(tree.first, tree.row, #tree.rows - tree.height + 1), tree.row - tree.height + 1)
       for line = 1, tree.height do
         local node = tree.rows[tree.first + line - 1]
@@ -386,7 +428,7 @@ return function(plugin)
           if marks[status] and not node.directory then
             text = rex.text.pad(rex.text.truncate(text, width - 3), width - 2) .. marks[status]
           end
-          style = tree.first + line - 1 == tree.row and theme.selected
+          style = (tree.target and node.path == tree.target or not tree.target and tree.first + line - 1 == tree.row) and theme.selected
             or node.path == tree.editor.active_path and theme.active
             or status and theme[status] or node.directory and theme.directory or theme.file
         end
@@ -404,7 +446,9 @@ return function(plugin)
         return
       end
       local failure = tree.error or tree.editor.error
-      local text = rex.text.truncate(" " .. (failure or hint), width)
+      local moving = tree.carried and (tree.target
+        and "move to " .. (tree.target == self.options.root and "the top folder" or name_of(tree.target)) or "drag to a folder")
+      local text = rex.text.truncate(" " .. (moving or failure or hint), width)
       frame:print(1, frame.height, (failure and theme.prompt or theme.status)(rex.text.pad(text, width)))
     end,
   }

@@ -59,6 +59,14 @@ require("snacks").setup({
   },
 })
 
+-- Closing a picker's pane gives another pane the focus, and with it another
+-- screen size. Snacks then lays out a picker that is already gone.
+local Picker = require("snacks.picker.core.picker")
+local set_layout = Picker.set_layout
+function Picker:set_layout(...)
+  if not self.closed then return set_layout(self, ...) end
+end
+
 -- Languages -------------------------------------------------------------------
 
 -- Servers start when they are on PATH or installed with :Mason.

@@ -336,6 +336,10 @@ local function finish_layer(id)
   broadcast("close", id)
 end
 
+-- While a layer opens, Rex can still report the pane below as focused. Going
+-- there would close the popup before it is on screen.
+local opening
+
 local function start_layer(id)
   local view = views[id]
   local layer = view and layers[view.layer]
@@ -355,14 +359,27 @@ local function start_layer(id)
     if timer:is_closing() then return end
     local float = floating(api.nvim_get_current_win())
     seen, waited = seen or float, waited + 60
+    if opening == id and (seen or waited >= 1000) then opening = nil end
     if views[id] and (float or not seen and waited < 3000 and ok) then return end
     timer:close()
+    if opening == id then opening = nil end
     if not views[id] then return end
     if valid(layer.origin) and by_win[api.nvim_get_current_win()] == id then
       api.nvim_set_current_win(layer.origin)
     end
     finish_layer(id)
     changed()
+  end))
+end
+
+-- Popups lay themselves out again on VimResized. Neovim skips that event while
+-- another autocommand runs, so repeat it once the size of a layer has settled.
+local settle = assert(vim.uv.new_timer())
+local function relayout()
+  settle:start(80, 0, vim.schedule_wrap(function()
+    for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+      if floating(win) then return api.nvim_exec_autocmds("VimResized", { modeline = false }) end
+    end
   end))
 end
 
@@ -428,6 +445,7 @@ function M.request(chan, req)
   if req.attach then
     req.chan = chan
     attach(req)
+    if req.token and views[id] then opening = id end
   elseif req.files then
     files(id, req.files)
   elseif req.error then
@@ -447,16 +465,18 @@ function M.request(chan, req)
     if valid(view.win) then
       local height = view.layer and req.height or req.height - 1
       api.nvim_win_set_config(view.win, { width = req.width, height = math.max(1, height) })
+      if view.layer then relayout() end
     end
   elseif req.path then
     edit(view.win, req.path)
     active, announced = id, id
-  elseif req.focus and valid(view.win) then
+  elseif req.focus and valid(view.win) and (req.input or not opening or opening == id) then
     -- A floating window, such as a picker, belongs to the pane it opened in.
     if not (active == id and floating(api.nvim_get_current_win())) then api.nvim_set_current_win(view.win) end
     active, announced = id, id
   end
   changed()
+  return active
 end
 
 -- The bridge calls this when a message has been on the status row for a while.

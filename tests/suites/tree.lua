@@ -116,6 +116,28 @@ T.call(tree, "drop", { at = { x = 3, y = row("src") }, items = drag.items })
 T.wait("the dragged file to move", function() return read("src/renamed.txt") and not read("renamed.txt") end)
 T.wait("its buffer to follow", function() return T.state(view).path == T.root .. "/src/renamed.txt" end)
 
+-- Rex may leave a drag that stays in the tree to the mouse events.
+local function mouse(action, y)
+  T.cli("api", "call", "-s", T.sid, "block.event", vim.json.encode({
+    block_id = tree, event = { type = "mouse", payload = { action = action, button = "left", x = 3, y = y } } }))
+end
+local open_file = T.state(view).path
+T.write(T.root .. "/carry.txt", { "carried" })
+mouse("press", row("carry.txt"))
+mouse("motion", row("src"))
+T.wait("the target", function() return T.screen(tree):find("move to src", 1, true) end)
+mouse("release", row("src"))
+T.wait("the move", function() return read("src/carry.txt") and not read("carry.txt") end)
+T.equal(T.state(view).path, open_file, "A drag is not a click")
+T.wait("the moved file", function() return find("src/carry.txt") end)
+mouse("press", row("src/carry.txt"))
+mouse("motion", 30)
+T.key(tree, "escape")
+mouse("release", 30)
+vim.wait(200)
+assert(read("src/carry.txt"), "Escape cancels a drag")
+T.pass("the mouse alone can move files too")
+
 local incoming = T.dir .. "/incoming"
 T.write(incoming .. "/folder/inner.txt", { "from Finder" })
 local bytes = "a\0b\255c"

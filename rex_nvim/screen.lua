@@ -167,6 +167,11 @@ local function has_message()
   return true, text
 end
 
+-- The size Neovim is really using.
+function screen.size()
+  if grids[1] then return grids[1].width, grids[1].height end
+end
+
 function screen.message()
   return select(2, has_message())
 end

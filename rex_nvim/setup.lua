@@ -1,5 +1,6 @@
 -- In Rex's init.lua: require("rex_nvim.setup")()
--- Options: nvim = "/absolute/path/to/nvim", rex = "/absolute/path/to/rex".
+-- Options: nvim = "/absolute/path/to/nvim", rex = "/absolute/path/to/rex",
+-- keys = false to leave Rex's own shortcuts alone.
 local dir = rex.fs.script_dir()
 
 local function find_nvim()
@@ -38,8 +39,44 @@ local function project(path)
   return path
 end
 
+-- Shortcuts of the Rex app that an editor needs, with what they do elsewhere.
+local shared_keys = {
+  ["cmd+p"] = { action = "pane.go_to", code = "key_p", char = "p" },
+  ["cmd+/"] = { action = "client.sidebar.toggle", code = "slash", char = "/" },
+}
+
+local function in_editor(ctx)
+  local result = ctx.block_id and rex.call("session.list_blocks", { session_id = ctx.session_id })
+  for _, block in ipairs(result and result.blocks or {}) do
+    if block.block_id == ctx.block_id then return block.flavor == "dev.floatdrop.rex.nvim.view" end
+  end
+  return false
+end
+
+local function share_keys()
+  rex.action {
+    name = "editor_key",
+    title = "Press a Key in rex.nvim",
+    description = "Sends the key to the editor if one is focused, and performs the app's action otherwise.",
+    category = "rex.nvim",
+    args = { key = "string" },
+    run = function(ctx, args)
+      local key = shared_keys[args.key] or error("Not a shared key: " .. args.key, 0)
+      -- Queued, because waiting for the app's answer could hold up the key.
+      if not in_editor(ctx) then return rex.client.queue(key.action) end
+      local ok, err = rex.block(ctx.block_id):event {
+        type = "key", key = key.code, mods = "super", consumed_mods = "", text = "",
+        unshifted_codepoint = key.char:byte(), composing = false, action = "press",
+      }
+      if not ok then error(err, 0) end
+    end,
+  }
+  for key in pairs(shared_keys) do rex.bind(key, "editor_key", { key = key }) end
+end
+
 return function(options)
   options = options or {}
+  if options.keys ~= false then share_keys() end
   rex.plugin {
     name = "rex.nvim",
     command = { options.nvim or find_nvim(), "--clean", "-i", "NONE", "-l", dir .. "/host.lua", options.rex },

@@ -59,12 +59,37 @@ local function fade_message()
   end))
 end
 
+-- Neovim drops a resize that arrives at a bad moment, such as during a prompt.
+-- Compare its real size with the focused pane and ask again.
+local checking, retries = false, 0
+local function check_size()
+  local view = views[focused]
+  local width, height = screen.size()
+  if not view or not width or width == view.width and height == view.height then
+    retries = 0
+    return
+  end
+  if checking or retries >= 5 then return end
+  checking = true
+  vim.defer_fn(function()
+    checking = false
+    local target = views[focused]
+    width, height = screen.size()
+    if target and (width ~= target.width or height ~= target.height) then
+      retries = retries + 1
+      notify("nvim_ui_try_resize", target.width, target.height)
+    end
+    check_size()
+  end, 150)
+end
+
 local scheduled = false
 local function changed()
   if scheduled then return end
   scheduled = true
   vim.defer_fn(function()
     scheduled = false
+    check_size()
     fade_message()
     render()
   end, 4)
@@ -75,7 +100,7 @@ end
 local global = {}
 local function fit(view)
   if not view or global.width == view.width and global.height == view.height then return end
-  global.width, global.height = view.width, view.height
+  global.width, global.height, retries = view.width, view.height, 0
   notify("nvim_ui_try_resize", view.width, view.height)
 end
 
@@ -165,14 +190,14 @@ local function drain()
     elseif req.global or view and (refocus or not (req.focus or is_input)) then
       if req.close then views[req.id] = nil end
       busy = true
-      call(is_input and { id = req.id, focus = true } or req, function(err)
+      call(is_input and { id = req.id, focus = true, input = true } or req, function(err, now_active)
         busy = false
         if err then
           if view then send({ id = req.id, error = err[2] }) end
         elseif view and not req.close then
           if refocus or req.attach or req.path then
-            focused = req.id
-            fit(view)
+            focused = views[now_active] and now_active or req.id
+            fit(views[focused])
           end
           if req.layer then call({ id = req.id, start = true }, function() end) end
           if is_input then dispatch(req, view) end

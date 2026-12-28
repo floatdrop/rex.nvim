@@ -34,7 +34,9 @@ T.wait("search results", function() return T.screen(layer):find("1/1", 1, true) 
 T.key(layer, "escape", "escape")
 T.wait("the floating pane to close", function() return #T.blocks("nvim.view") == 1 end)
 T.key(view, "space", "w", "v")
-T.new_block("nvim.view", { view })
+local split = T.new_block("nvim.view", { view })
+T.key(split, "space", "w", "d")
+T.wait("the split to close", function() return #T.blocks("nvim.view") == 1 end)
 T.pass("project search finds text, escape closes it, and the pane keys work")
 
 T.focus(view)
@@ -54,3 +56,50 @@ T.lua([[vim.diagnostic.set(vim.api.nvim_create_namespace("test"), vim.fn.bufnr("
 T.key(layer, "escape", "escape")
 T.wait("the problem", function() return T.screen(view):find("late problem", 1, true) end)
 T.pass("problems found while a search is open show up afterwards")
+
+local function popups()
+  return T.lua([[local widest = 0
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      local config = vim.api.nvim_win_get_config(win)
+      if config.relative ~= "" then widest = math.max(widest, config.width) end
+    end
+    return { widest, vim.o.columns }]])
+end
+local function search()
+  T.focus(view)
+  T.key(view, "space", "space")
+  layer = T.new_block("nvim.view", { view }, 86, 30)
+end
+local function closed() return #T.blocks("nvim.view") == 1 end
+
+search()
+T.focus(view)
+T.focus(layer)
+T.wait("the picker despite the focus change", function() return T.screen(layer):find("needle.lua", 1, true) end)
+T.lua("vim.o.eventignore = 'VimResized'")
+T.resize(layer, 94, 30)
+vim.wait(40)
+T.lua("vim.o.eventignore = ''")
+T.wait("the picker to fill the pane", function() return vim.deep_equal(popups(), { 94, 94 }) end)
+T.lua("vim.o.columns = 70")
+T.wait("the size to recover", function() return vim.deep_equal(popups(), { 94, 94 }) end)
+T.cli("block", "close", "-s", T.sid, layer)
+T.wait("the pane to close", closed)
+vim.wait(600)
+messages = T.lua("return vim.fn.execute('messages')")
+assert(not messages:find("stack traceback", 1, true), messages)
+T.pass("a picker follows its pane through focus changes, resizes and closing")
+
+local keymap = T.cli("keymap")
+assert(keymap:find("cmd+p", 1, true) and keymap:find("cmd+/", 1, true), keymap)
+T.cli("do", "-s", T.sid, "-b", view, "editor_key", "key=cmd+p")
+layer = T.new_block("nvim.view", { view }, 86, 30)
+T.wait("cmd+p", function() return T.screen(layer):find("needle.lua", 1, true) end)
+T.key(layer, "escape", "escape")
+T.wait("the picker to close", closed)
+T.cli("do", "-s", T.sid, "-b", view, "editor_key", "key=cmd+/")
+T.wait("cmd+/ to uncomment the line", function() return vim.startswith(T.lua("return vim.api.nvim_get_current_line()"), "saved") end)
+-- No app is connected here, so all that can be seen is who was asked.
+local ok, err = T.try("do", "-s", T.sid, "-b", T.anchor, "editor_key", "key=cmd+p")
+assert(not ok and err:find("client action was not delivered", 1, true), err)
+T.pass("cmd+p and cmd+/ go to a focused editor, and to Rex anywhere else")
