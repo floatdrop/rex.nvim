@@ -19,7 +19,7 @@ An IDE that runs inside [Rex](https://www.superlogical.com/rex/). Neovim edits t
 
 ## Install
 
-You need Neovim 0.12, `git`, `rg` and Rex Server 1.1.0-preview.4 or later.
+You need Neovim 0.12 or 0.13, `git`, `rg` and Rex Server 1.1.0-preview.4 or later.
 
 ```sh
 git clone https://github.com/floatdrop/rex.nvim ~/.config/rex/rex_nvim

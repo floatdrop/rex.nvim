@@ -33,10 +33,14 @@ local function environment()
   return list
 end
 
+-- Without client.lua no pane would ever hear from this Neovim, so do not go on.
+local load_client = [[lua local ok, err = xpcall(dofile, debug.traceback, vim.env.REX_NVIM_CLIENT)
+  if not ok then io.stderr:write(err) os.exit(1) end]]
+
 local function spawn(root, clean, sock, log)
   local args = {
     "--headless", "--listen", sock, "--cmd", "let g:rex_nvim = v:true",
-    "--cmd", "lua dofile(vim.env.REX_NVIM_CLIENT)",
+    "--cmd", (load_client:gsub("%s*\n%s*", " ")),
   }
   vim.list_extend(args, clean and { "--clean" } or { "-u", dir .. "/config/init.lua" })
   local out = assert(uv.fs_open(log, "w", tonumber("600", 8)))
@@ -64,6 +68,12 @@ local function locked(path, run)
   return result, err
 end
 
+--- Why Neovim is not there, from what it printed.
+function daemon.failure(root, clean)
+  local log = base_path(root, clean) .. ".log"
+  return "Neovim did not start.\n" .. table.concat(uv.fs_stat(log) and vim.fn.readfile(log, "", 20) or {}, "\n")
+end
+
 function daemon.connect(root, clean)
   local path = base_path(root, clean)
   local sock, log = path .. ".sock", path .. ".log"
@@ -80,8 +90,7 @@ function daemon.connect(root, clean)
       if pipe then return pipe end
       vim.wait(10)
     end
-    local lines = uv.fs_stat(log) and vim.fn.readfile(log, "", 20) or {}
-    return nil, "Neovim did not start. " .. table.concat(lines, " ")
+    return nil, daemon.failure(root, clean)
   end)
 end
 

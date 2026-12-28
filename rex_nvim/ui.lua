@@ -9,7 +9,8 @@ local input, output = assert(uv.new_pipe(false)), assert(uv.new_pipe(false))
 assert(input:open(0))
 assert(output:open(1))
 
-local editor, failure = dofile(dir .. "/daemon.lua").connect(root, clean)
+local daemon = dofile(dir .. "/daemon.lua")
+local editor, failure = daemon.connect(root, clean)
 if not editor then
   io.stderr:write(failure)
   os.exit(1)
@@ -301,6 +302,7 @@ editor:read_start(vim.schedule_wrap(function(err, bytes)
   if err or not bytes then
     -- Anything but :qa is a crash. The plugin starts a new bridge, which
     -- starts a new editor, which recovers unsaved text from its swap files.
+    if not ready and not exit_code then io.stderr:write(daemon.failure(root, clean)) end
     exit_code = exit_code or 3
     return
   end

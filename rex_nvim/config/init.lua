@@ -38,6 +38,7 @@ vim.api.nvim_create_autocmd({ "PackChangedPre", "PackChanged" }, { callback = fu
   downloading[ev.data.spec.name] = not finished or nil
   if finished then downloaded = downloaded + 1 end
   local names = vim.tbl_keys(downloading)
+  if #names == 0 then return rex.progress("Starting Neovim…") end
   table.sort(names)
   rex.progress(("Downloading plugins, %d done. Waiting for:\n  %s"):format(downloaded, table.concat(names, "\n  ")))
 end })
@@ -56,6 +57,10 @@ if not complete then
     .. "\nPress any key to edit without search, completion and the other extras.")
   return
 end
+
+-- Neovim ignores folders that were missing when it started, and on the first
+-- start that includes the one for tree-sitter parsers.
+vim.o.runtimepath = vim.o.runtimepath
 
 require("catppuccin").setup({
   integrations = { flash = true, gitsigns = true, mason = true, mini = { enabled = true }, snacks = { enabled = true }, which_key = true },
@@ -146,17 +151,18 @@ end)
 
 -- Highlight with tree-sitter, fetching a parser the first time it is needed.
 local requested = {}
-on("FileType", function(ev)
-  if vim.bo[ev.buf].buftype ~= "" or pcall(vim.treesitter.start, ev.buf) then return end
-  local language = vim.treesitter.language.get_lang(ev.match)
+local function highlight(buf)
+  if vim.bo[buf].buftype ~= "" or vim.bo[buf].filetype == "" or pcall(vim.treesitter.start, buf) then return end
+  local language = vim.treesitter.language.get_lang(vim.bo[buf].filetype)
   if not language or requested[language] or vim.fn.executable("tree-sitter") == 0 then return end
   local parsers = require("nvim-treesitter")
   if not vim.tbl_contains(parsers.get_available(), language) then return end
   requested[language] = true
   parsers.install(language):await(vim.schedule_wrap(function()
-    if vim.api.nvim_buf_is_valid(ev.buf) then pcall(vim.treesitter.start, ev.buf) end
+    if vim.api.nvim_buf_is_valid(buf) then pcall(vim.treesitter.start, buf) end
   end))
-end)
+end
+on("FileType", function(ev) highlight(ev.buf) end)
 on("PackChanged", function(ev)
   if ev.data.spec.name == "nvim-treesitter" and ev.data.kind == "update" then vim.cmd("TSUpdate") end
 end)
@@ -164,7 +170,7 @@ end)
 -- buffer. For a file that is not the one being typed in, that may never come.
 local waiting = {}
 on("DiagnosticChanged", function(ev)
-  if vim.api.nvim_get_mode().mode:match("^i") and ev.buf ~= vim.api.nvim_get_current_buf() then waiting[ev.buf] = true end
+  if vim.api.nvim_get_mode().mode:match("^i") then waiting[ev.buf] = true end
 end)
 on("ModeChanged", function()
   local buffers = waiting
@@ -296,7 +302,12 @@ vim.schedule(function()
   local registry = require("mason-registry")
   registry.refresh(function()
     local ok, package = pcall(registry.get_package, "tree-sitter-cli")
-    if ok and not package:is_installed() and not package:is_installing() then package:install() end
+    if not ok or package:is_installed() or package:is_installing() then return end
+    package:install({}, vim.schedule_wrap(function()
+      for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.api.nvim_buf_is_loaded(buf) then highlight(buf) end
+      end
+    end))
   end)
 end)
 

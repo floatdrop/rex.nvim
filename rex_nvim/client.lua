@@ -116,7 +116,10 @@ end
 
 -- Publishing -----------------------------------------------------------------
 
+local changed
 local function publish()
+  -- No event tells that a "Press ENTER" prompt is over.
+  if api.nvim_get_mode().mode:find("^r") then vim.defer_fn(changed, 100) end
   local win = api.nvim_get_current_win()
   active = by_win[win] or active
   if active and views[active] then views[active].used = vim.uv.now() end
@@ -145,7 +148,7 @@ local function publish()
 end
 
 local queued = false
-local function changed()
+function changed()
   if queued then return end
   queued = true
   vim.schedule(function()
@@ -536,9 +539,12 @@ local function on(event, callback, opts)
 end
 
 on({
-  "BufEnter", "BufFilePost", "BufModifiedSet", "BufWinEnter", "BufWritePost", "CursorMoved", "CursorMovedI",
+  "BufEnter", "BufFilePost", "BufWinEnter", "BufWritePost", "CursorMoved", "CursorMovedI",
   "DiagnosticChanged", "FileType", "ModeChanged", "WinEnter",
 }, function() changed() end)
+-- Neovim 0.13 replaced BufModifiedSet.
+if fn.exists("##BufModifiedSet") == 1 then on("BufModifiedSet", function() changed() end)
+else on("OptionSet", function() changed() end, { pattern = "modified" }) end
 on("User", function() changed() end, { pattern = "GitSignsUpdate" })
 on("ColorScheme", function()
   colors = theme()
