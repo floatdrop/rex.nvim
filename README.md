@@ -14,10 +14,6 @@ An IDE that runs inside [Rex](https://www.superlogical.com/rex/). Neovim edits t
 | --- | --- |
 | ![Search results with a preview in a floating pane](assets/search.png) | ![Lazygit in a floating pane](assets/lazygit.png) |
 
-| A light Rex theme | Moving a file in the tree |
-| --- | --- |
-| ![The same panes in a light theme](assets/light.png) | <img src="assets/drag.png" width="400" alt="Dragging notes.txt onto the launch folder in the tree"> |
-
 *These are real panes, captured with `rex capture` and drawn without the app's window.*
 
 ## Install
@@ -79,6 +75,8 @@ The outline lists the functions, types and headings of the file and follows the 
 ## Review what an agent wrote
 
 A coding agent in a Rex terminal can ask you to review its changes. A tab opens with the changed files and both versions of each, in three panes. Your comments go back to the agent as its next message.
+
+![A list of changed files, the old and the new version of a Go file, and a comment below a changed line](assets/review.png)
 
 ```sh
 rex do -b "$REX_BLOCK" review            # what is not committed
