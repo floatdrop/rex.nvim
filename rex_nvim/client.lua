@@ -79,7 +79,7 @@ local function theme()
     selected = hl("Visual", "bg") or hl("CursorLine", "bg"),
     target = hl("CursorLine", "bg") or hl("Visual", "bg"),
     directory = hl("Directory", "fg") or fg, dim = hl("Comment", "fg") or fg,
-    accent = hl("Function", "fg") or fg, insert = hl("String", "fg") or fg,
+    accent = hl("Function", "fg") or fg, type = hl("Type", "fg") or fg, insert = hl("String", "fg") or fg,
     visual = hl("Statement", "fg") or fg, error = hl("DiagnosticError", "fg") or fg,
     warn = hl("DiagnosticWarn", "fg") or fg,
     added = hl("Added", "fg") or fg, changed = hl("Changed", "fg") or fg,
@@ -347,6 +347,7 @@ function M.layer(run)
 end
 
 function M.tree() return layout({ kind = "tree" }) end
+function M.outline() return layout({ kind = "outline" }) end
 function M.zoom() return layout({ kind = "zoom" }) end
 ---@param direction "left"|"right"|"up"|"down"
 function M.navigate(direction) return layout({ kind = "navigate", direction = direction }) end
@@ -442,6 +443,28 @@ vim.g.clipboard = {
 
 local files = dofile(dir .. "/files.lua")(function(data) broadcast("send", data) end)
 
+local symbols = dofile(dir .. "/symbols.lua") {
+  send = function(data) broadcast("send", data) end,
+  buffer = function()
+    local view = active and views[active]
+    local buf = view and not view.layer and valid(view.win) and api.nvim_win_get_buf(view.win)
+    return buf and vim.bo[buf].buftype == "" and buf or nil
+  end,
+  show = function(buf)
+    local id = active and views[active] and active or next(views)
+    for other, view in pairs(views) do
+      local shown = valid(views[id].win) and api.nvim_win_get_buf(views[id].win) == buf
+      if not shown and not view.layer and valid(view.win) and api.nvim_win_get_buf(view.win) == buf then id = other end
+    end
+    if not id or not valid(views[id].win) then return false end
+    api.nvim_set_current_win(views[id].win)
+    if api.nvim_get_current_buf() ~= buf then api.nvim_win_set_buf(0, buf) end
+    active, announced = id, id
+    tell(id, { focus = true })
+    return true
+  end,
+}
+
 local closing = dofile(dir .. "/closing.lua") {
   edit = function(path)
     edit(base, path)
@@ -485,6 +508,8 @@ function M.request(chan, req)
     closing.hidden(chan, req.hidden)
   elseif req.files then
     files(id, req.files)
+  elseif req.outline then
+    symbols(req.outline)
   elseif req.error then
     vim.notify(req.error, vim.log.levels.ERROR, { title = "rex.nvim" })
     if req.token and layers[req.token] then
@@ -526,6 +551,7 @@ for name, kind in pairs({ RexSplit = "below", RexVsplit = "right", RexTab = "tab
     { nargs = "?", complete = "file", desc = "Open in a Rex pane" })
 end
 api.nvim_create_user_command("RexTree", M.tree, { desc = "Focus the project tree" })
+api.nvim_create_user_command("RexOutline", M.outline, { desc = "Focus the outline of the file" })
 api.nvim_create_user_command("RexTerminal", function(opts)
   local command = opts.args ~= "" and { vim.o.shell, "-c", opts.args } or nil
   M.terminal(command, { label = opts.args ~= "" and opts.args or nil, keep = true })

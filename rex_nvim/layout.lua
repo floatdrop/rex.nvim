@@ -53,6 +53,13 @@ function layout.open(session, editor_id, anchor, request)
   })
 end
 
+-- The tab that each pane is in.
+local function tabs(session)
+  local result, found = rex.call("session.list_blocks", { session_id = session }), {}
+  for _, block in ipairs(result and result.blocks or {}) do found[block.block_id] = block.window_id end
+  return found
+end
+
 function layout.from_view(view, request)
   local editor = view.cache.editor
   local session, id = editor.session, view.options.editor_id
@@ -60,22 +67,29 @@ function layout.from_view(view, request)
     return rex.call("session.focus_direction", { session_id = session, direction = request.direction })
   elseif request.kind == "zoom" then
     return rex.call("session.zoom_block", { session_id = session, block_id = view.id })
-  elseif request.kind ~= "tree" then
+  elseif request.kind ~= "tree" and request.kind ~= "outline" then
     return layout.open(session, id, view.id, request)
   end
-  if editor.tree then
-    local focused = layout.focus(session, editor.tree.id)
+  -- A project has one tree and one outline.
+  local tab, pane, tree = tabs(session), editor[request.kind], editor.tree
+  if pane then
+    -- The outline belongs next to the code, so it comes along to another tab.
+    local stays = request.kind == "tree" or tab[pane.id] == tab[view.id]
+    local focused = stays and layout.focus(session, pane.id)
     if focused then return focused end
     -- Rex keeps a pane that a person closed for a while, outside of any window,
-    -- so that they can undo it. The tree they are asking for now replaces it.
-    editor.tree:close()
+    -- so that they can undo it. The one they are asking for now replaces it.
+    pane:close()
   end
-  return layout.open(session, id, view.id, {
-    before = true, ratio = tree_share,
-    block = rex.layout.block {
-      flavor = prefix .. "tree", options = { root = editor.root, editor_id = id, session_id = session },
-    },
-  })
+  local place = { before = true, ratio = tree_share }
+  if request.kind == "outline" then
+    local below = tree and tab[tree.id] and tab[tree.id] == tab[view.id]
+    place = below and { kind = "below", anchor = tree.id, ratio = 0.55 } or { ratio = 1 - tree_share }
+  end
+  place.block = rex.layout.block {
+    flavor = prefix .. request.kind, options = { root = editor.root, editor_id = id, session_id = session },
+  }
+  return layout.open(session, id, place.anchor or view.id, place)
 end
 
 return layout

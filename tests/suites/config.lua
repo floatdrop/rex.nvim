@@ -57,6 +57,21 @@ T.key(layer, "escape", "escape")
 T.wait("the problem", function() return T.screen(view):find("late problem", 1, true) end)
 T.pass("problems found while a search is open show up afterwards")
 
+T.write(T.root .. "/tool.lua", { "local M = {}", "local function helper()", "  local value = 1", "end", "function M.run() end" })
+T.ex(view, "edit tool.lua")
+T.wait("the file", function() return T.state(view).path == T.root .. "/tool.lua" end)
+T.key(view, "space", "c", "s")
+local outline = T.new_block("nvim.outline", {}, 40, 10)
+T.wait("the functions", function()
+  local rows = T.state(outline).rows
+  return #rows == 2 and rows[1].name == "helper" and rows[2].name == "run"
+end)
+T.key(outline, "q")
+T.wait("the outline to close", function() return #T.blocks("nvim.outline") == 0 end)
+T.ex(view, "edit lib/needle.lua")
+T.wait("the file", function() return T.state(view).path == T.root .. "/lib/needle.lua" end)
+T.pass("space c s shows the functions of a file, also without a language server")
+
 local function popups()
   return T.lua([[local widest = 0
     for _, win in ipairs(vim.api.nvim_list_wins()) do

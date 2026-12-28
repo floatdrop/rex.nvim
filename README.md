@@ -2,7 +2,7 @@
 
 An IDE that runs inside [Rex](https://www.superlogical.com/rex/). Neovim edits the text, and the file tree, splits, tabs, search popups and terminals are all Rex panes.
 
-![The project tree, a Go file with completion, and passing tests in a Rex terminal](assets/editor.png)
+![The project tree, the outline, a Go file with completion, and passing tests in a Rex terminal](assets/editor.png)
 
 - **Every split is a Rex pane.** `:vsplit`, `:help` and `:tabedit` open Rex panes and tabs, also when a plugin calls them.
 - **Files move by drag and drop.** Drop files on the tree to copy them in, or drag them inside the tree to move them.
@@ -52,6 +52,7 @@ Close the tab when you are done. If something is not saved, Rex asks whether to 
 | `Space r r`, `Space r t` | Run the tests, open a terminal |
 | `Ctrl-H/J/K/L` | Move between panes, including the tree and terminals |
 | `Space e` | Go to the tree |
+| `Space c s`, `Space s s` | Go to the outline of the file, or search in it |
 | `Space w v`, `Space w s`, `Space w z` | Split right, split below, zoom |
 
 In the tree:
@@ -62,6 +63,8 @@ In the tree:
 | `v`, `s`, `t` | Open right, below, or in a tab |
 | `a`, `r`, `d` | Add (end with `/` for a folder), rename or move, delete |
 | `y`, `u`, `R`, `?` | Copy path, upload, reload, all keys |
+
+The outline lists the functions, types and headings of the file and follows the cursor. In it, `Enter` or a click goes to a symbol, `h` and `l` fold, `a` also shows fields and variables, and `q` closes it.
 
 ## Configure
 

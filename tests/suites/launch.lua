@@ -68,11 +68,14 @@ local other = T.json("new", "elsewhere", "--json")
 local sid, pane = other.session_id, other.initial_windows[1].block_ids[1]
 local second = open(sid, pane, "path=" .. T.root .. "/one.txt")
 local main = T.sid
-T.ex(first.view, "edit src/three.txt")
-shows(first.view, "src/three.txt")
+-- Opening a project takes the focus, so let that finish before typing elsewhere.
 T.sid = sid
 T.resize(second.view, 60, 12)
 shows(second.view, "one.txt")
+T.sid = main
+T.ex(first.view, "edit src/three.txt")
+shows(first.view, "src/three.txt")
+T.sid = sid
 T.type(second.view, "Asecond")
 T.key(second.view, "escape")
 T.wait("text in the second", function() return T.screen(second.view):find("onesecond", 1, true) end)

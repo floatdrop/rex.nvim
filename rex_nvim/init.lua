@@ -45,6 +45,7 @@ end
 
 local function redraw(editor)
   if editor.tree then editor.tree:redraw() end
+  if editor.outline then editor.outline:redraw() end
   for _, view in pairs(editor.views) do view:redraw() end
 end
 
@@ -53,8 +54,9 @@ local function set_theme(editor, theme)
   editor.theme = {
     file = style { fg = theme.fg, bg = theme.bg }, directory = style { fg = theme.directory, bg = theme.bg },
     selected = style { fg = theme.fg, bg = theme.selected, bold = true },
-    -- A Neovim started by an older version does not send this color.
+    -- A Neovim started by an older version does not send these two colors.
     target = style { fg = theme.fg, bg = theme.target or theme.selected },
+    type = style { fg = theme.type or theme.fg, bg = theme.bg }, callable = style { fg = theme.accent, bg = theme.bg },
     ignored = style { fg = theme.dim, bg = theme.bg }, added = style { fg = theme.added, bg = theme.bg },
     changed = style { fg = theme.changed, bg = theme.bg }, removed = style { fg = theme.removed, bg = theme.bg },
     error = style { fg = theme.error, bg = theme.bg }, status = style { fg = theme.dim, bg = theme.status },
@@ -77,6 +79,10 @@ local function show(view, frame)
       editor.active_path = state.path
       if editor.tree then editor.tree.cache.follow(editor.tree, state.path) end
     end
+    if state.active then
+      editor.active, editor.position = view.id, { buffer = state.buffer, line = state.cursor[1] }
+      if editor.outline then editor.outline.cache.follow(editor.outline) end
+    end
   end
   for key, spec in pairs(frame.styles or {}) do frame.styles[key] = rex.tui.style(spec) end
   view.cache.frame = frame
@@ -94,6 +100,10 @@ local function receive(editor, line)
   if frame.tree then
     local tree = editor.tree
     if tree and (not frame.id or frame.id == tree.id) then tree.cache.receive(tree, frame) end
+    return
+  end
+  if frame.outline then
+    if editor.outline then editor.outline.cache.receive(editor.outline, frame.outline) end
     return
   end
   local view = editor.views[frame.id]
@@ -174,6 +184,7 @@ local function supervise(editor, options)
     editor.pending = {}
     if failures > 3 then return err end
     if editor.tree then editor.tree.cache.watch(editor.tree) end
+    if editor.outline then editor.outline.cache.watch(editor.outline) end
     for _, view in pairs(editor.views) do attach(view) end
   end
 end
@@ -197,6 +208,7 @@ rex.block_type {
       if editor.error then return redraw(editor) end
       for _, view in pairs(editor.views) do view:close() end
       if editor.tree then editor.tree:close() end
+      if editor.outline then editor.outline:close() end
       self:close()
     end)
   end,
@@ -347,6 +359,8 @@ local function track(editor, placed)
   local visible = editor.tree ~= nil and placed[editor.tree.id] or false
   for id in pairs(editor.views) do visible = visible or placed[id] or false end
   if visible ~= (editor.visible or false) then tell(editor, { hidden = not visible, global = true }) end
+  -- An outline of nothing is of no use when it is the last pane left.
+  if editor.visible and not visible and editor.outline and placed[editor.outline.id] then editor.outline:close() end
   editor.visible = visible
 end
 
@@ -372,4 +386,6 @@ rex.on("session_view_changed", function(ctx)
   end
 end)
 
-require("rex_nvim.tree") { editor_for = editor_for, release = release, send = send, drop_method = drop_method }
+local plugin = { editor_for = editor_for, release = release, send = send, drop_method = drop_method }
+require("rex_nvim.tree")(plugin)
+require("rex_nvim.outline")(plugin)

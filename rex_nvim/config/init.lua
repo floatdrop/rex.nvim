@@ -160,6 +160,7 @@ local function highlight(buf)
   requested[language] = true
   parsers.install(language):await(vim.schedule_wrap(function()
     if vim.api.nvim_buf_is_valid(buf) then pcall(vim.treesitter.start, buf) end
+    vim.api.nvim_exec_autocmds("User", { pattern = "RexParser" })
   end))
 end
 on("FileType", function(ev) highlight(ev.buf) end)
@@ -237,6 +238,7 @@ map("gI", vim.lsp.buf.implementation, "Implementations")
 for _, key in ipairs({ "grr", "gra", "grn", "gri", "grt", "grx" }) do pcall(vim.keymap.del, "n", key) end
 map("<leader>ca", vim.lsp.buf.code_action, "Code action", { "n", "x" })
 map("<leader>cr", vim.lsp.buf.rename, "Rename symbol")
+map("<leader>cs", rex.outline, "Symbols outline")
 map("<leader>cd", vim.diagnostic.open_float, "Line diagnostics")
 map("<leader>cf", function() require("conform").format({ lsp_format = "fallback" }) end, "Format", { "n", "x" })
 map("<leader>cm", "<cmd>Mason<cr>", "Install tools")
