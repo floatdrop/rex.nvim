@@ -6,7 +6,7 @@ local rex = vim.fn.exepath(arg[1] or "rex")
 assert(rex ~= "", "Pass the path to the Rex preview executable")
 local dir = assert(uv.fs_mkdtemp("/tmp/rex.nvim-XXXXXX"))
 local endpoint = "unix://" .. dir .. "/server.sock"
-local root = dir .. "/project"
+local root = assert(uv.fs_realpath(dir)) .. "/project"
 local server
 
 local function cli(...)
@@ -64,6 +64,14 @@ local function demo()
   local function screen(id)
     return cli("capture", "-s", sid, "-b", id, "--trim")
   end
+  local function drop_files(paths, row)
+    local items = {}
+    for _, path in ipairs(paths) do
+      items[#items + 1] = { kind = "file", path = path }
+    end
+    local at = row and { x = 3, y = row } or nil
+    cli("block", "call", "-s", sid, "-b", tree, "drop", vim.json.encode({ at = at, items = items }))
+  end
   local function event(id, kind, payload)
     cli("api", "call", "-s", sid, "block.event", vim.json.encode({
       block_id = id, event = { type = kind, payload = payload },
@@ -94,7 +102,7 @@ local function demo()
   key(tree, "j")
   local a = open("enter", 40)
   assert(a == main)
-  wait_for("the opened file", function() return state(a).path:match("hello.txt$") end)
+  wait_for("the opened file", function() return state(a).path == root .. "/src/hello.txt" end)
   cli("focus", "-s", sid, tree)
   local b = open("v", 52)
   cli("focus", "-s", sid, tree)
@@ -153,6 +161,54 @@ local function demo()
   key(a, "u")
   wait_for("clean buffers", function() return not state(a).modified end)
   print("Drag and drop: tree file and plain text passed")
+
+  local incoming = dir .. "/incoming"
+  vim.fn.mkdir(incoming)
+  local binary = incoming .. "/sample #1.bin"
+  local bytes = "a\0b\255c"
+  local file = assert(io.open(binary, "wb"))
+  file:write(bytes)
+  file:close()
+  local note = incoming .. "/copy.txt"
+  vim.fn.writefile({ "from Finder" }, note)
+  drop_files({ binary, note }, 0)
+  wait_for("the copied files", function() return screen(tree):find("sample #1.bin", 1, true) end)
+  for _, name in ipairs({ binary, root .. "/src/sample #1.bin" }) do
+    local copy = assert(io.open(name, "rb"))
+    assert(copy:read("*a") == bytes)
+    copy:close()
+  end
+  assert(vim.fn.readfile(root .. "/src/copy.txt")[1] == "from Finder")
+  drop_files({ note }, 7)
+  assert(vim.fn.readfile(root .. "/copy.txt")[1] == "from Finder")
+  vim.fn.writefile({ "do not replace" }, note)
+  drop_files({ note })
+  assert(vim.fn.readfile(root .. "/copy.txt")[1] == "from Finder")
+  assert(state(a).buffer == first.buffer and state(b).buffer == other.buffer)
+  local function pane_count()
+    local blocks = vim.json.decode(cli("api", "call", "-s", sid, "session.list_blocks")).blocks
+    local count = 0
+    for _, block in ipairs(blocks) do
+      if block.flavor == "dev.floatdrop.rex.nvim.view" then count = count + 1 end
+    end
+    return count
+  end
+  assert(pane_count() == 3, "Dropping files on the tree must not open another pane")
+  print("Tree drop: copied binary and text files, kept originals and skipped conflicts")
+
+  cli("focus", "-s", sid, tree)
+  local d = open("enter", 48)
+  assert(state(d).path == root .. "/copy.txt" and pane_count() == 4)
+  cli("focus", "-s", sid, tree)
+  assert(open("enter", 48) == d and pane_count() == 4)
+  cli("focus", "-s", sid, a)
+  cli("send", "-s", sid, "-b", a, ":set showtabline=2 tabline=DuplicateTabs")
+  key(a, "enter")
+  key(a, "g")
+  key(a, "g")
+  wait_for("input after tabline update", function() return state(a).cursor[1] == 1 and screen(a):match("^hello\n") end)
+  assert(screen(a):match("^hello\n"), "The main view must not show a duplicate tabline")
+  print("Tree open: separate panes, repeat opens focus the same pane, tabline hidden")
 end
 
 local ok, err = pcall(demo)

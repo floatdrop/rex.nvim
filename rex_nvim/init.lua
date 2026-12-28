@@ -130,17 +130,19 @@ local function drop_method(handler)
       required = { "items" },
     },
     run = function(self, args)
+      local items = {}
       for _, item in ipairs(args.items) do
         if item.kind == "data" and item.data and item.mime == "text/plain" then
-          handler(self, item, args.at)
+          items[#items + 1] = item
         elseif item.path and item.path:sub(1, 1) == "/" then
           -- Rex supplies a local path only for items on the same host.
           local info = rex.fs.stat(item.path)
           if info and (info.kind == "file" or info.kind == "directory") then
-            handler(self, { kind = info.kind, path = item.path }, args.at)
+            items[#items + 1] = { kind = info.kind, path = item.path }
           end
         end
       end
+      if #items > 0 then handler(self, items, args.at) end
       return {}
     end,
   }
@@ -157,11 +159,13 @@ rex.block_type {
     },
   },
   methods = {
-    drop = drop_method(function(self, item, at)
-      if item.kind == "file" then
-        send(self, { path = item.path, at = at })
-      elseif item.kind == "data" then
-        send(self, { data = item.data, at = at })
+    drop = drop_method(function(self, items, at)
+      for _, item in ipairs(items) do
+        if item.kind == "file" then
+          send(self, { path = item.path, at = at })
+        elseif item.kind == "data" then
+          send(self, { data = item.data, at = at })
+        end
       end
       layout.focus(self.cache.editor.session, self.id)
     end),

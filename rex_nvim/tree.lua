@@ -1,4 +1,6 @@
 local layout = require("rex_nvim.layout")
+local copy_script = rex.fs.script_dir() .. "/copy.lua"
+local nvim = os.getenv("REX_NVIM_BINARY") or "nvim"
 local selected = rex.tui.style { fg = "#14191f", bg = "#9ddace", bold = true }
 local folder = rex.tui.style { fg = "#89bef1" }
 
@@ -72,14 +74,75 @@ local function load_folder(tree, path)
   if rows then tree.rows, tree.root, tree.row, tree.first = rows, path, 1, 1 end
 end
 
+local function node_at(tree, at)
+  if not at or type(at.y) ~= "number" or not tree.height or at.y < 0 or at.y >= tree.height then return end
+  return tree.rows[tree.first + at.y]
+end
+
+local function destination(tree, at)
+  local node = node_at(tree, at)
+  if not node then return tree.root end
+  if node.directory then return node.path end
+  return node.path:match("^(.+)/[^/]+$") or "/"
+end
+
+local function reveal(tree, folder, path)
+  local expanded = { [folder] = true }
+  for _, node in ipairs(tree.rows) do
+    if node.expanded then expanded[node.path] = true end
+  end
+  load_folder(tree, tree.root)
+  if tree.error then return end
+  local selected_row = 1
+  local i = 1
+  while i <= #tree.rows do
+    local node = tree.rows[i]
+    if node.directory and expanded[node.path] then
+      tree.row = i
+      toggle(tree, node)
+    end
+    if node.path == path then selected_row = i end
+    i = i + 1
+  end
+  tree.row = selected_row
+end
+
+local function drop(self, items, at)
+  local tree = self.cache
+  tree.pressed = nil
+  -- Resolve the row once: inserting the first file can shift the remaining
+  -- targets in a multi-file drop.
+  local folder = destination(tree, at) or self.options.root
+  local files = {}
+  for _, item in ipairs(items) do
+    if item.kind == "file" then files[#files + 1] = item.path end
+  end
+  if #files == 0 then
+    if items[1].kind == "directory" then load_folder(tree, items[1].path) end
+    self:redraw()
+    return
+  end
+  local result, err = rex.exec({ nvim, "--clean", "-i", "NONE", "-l", copy_script, folder, unpack(files) })
+  if result and result.ok then
+    local copied, decode_err = rex.json.decode(result.stdout)
+    tree.error = decode_err
+    if copied then
+      if copied.first then reveal(tree, folder, copied.first) end
+      tree.error = copied.error or tree.error
+    end
+  else
+    tree.error = err or (result and result.stderr) or "Copy failed"
+  end
+  self:redraw()
+end
+
 local function move(tree, delta)
   tree.row = math.max(1, math.min(#tree.rows, tree.row + delta))
 end
 
 local function drag(self, args)
   local tree = self.cache
-  if not args.at or not tree.height or args.at.y >= tree.height then return {} end
-  local node = tree.rows[tree.first + args.at.y]
+  local node = node_at(tree, args.at)
   if not node then return {} end
   tree.pressed = nil
   return { items = { {
@@ -131,15 +194,7 @@ return function(editor_for, release, send, drop_method)
         args = { type = "object", properties = { at = { type = "object" } } },
         run = drag,
       },
-      drop = drop_method(function(self, item)
-        if item.kind == "directory" then
-          load_folder(self.cache, item.path)
-        elseif item.kind == "file" then
-          local _, err = open(self, { path = item.path }, "enter", send)
-          self.cache.error = err
-        end
-        self:redraw()
-      end),
+      drop = drop_method(drop),
     },
     on = {
       mouse = function(self, ev)

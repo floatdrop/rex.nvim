@@ -67,6 +67,8 @@ A new Rex tab opens with a tree on the left and the main Neovim UI on the right.
 
 The normal launch starts `nvim --embed` and loads your Neovim configuration. The `--clean` in the Rex configuration applies to the Lua host. The editor sees `vim.g.rex_nvim` before your init file runs. With a standard LazyVim setup, try `:Lazy` and `<Space>ff` in the main pane.
 
+The first file takes the place of the dashboard. Each additional file opened from the tree gets its own Rex pane. The embedded UI hides Neovim's tabline, including LazyVim's bufferline, so each file appears once. Click an open file to focus its pane or use `v` for a second view.
+
 ### Files and panes
 
 | In the tree | Action |
@@ -78,7 +80,9 @@ The normal launch starts `nvim --embed` and loads your Neovim configuration. The
 | `t` | Open a view in a new Rex tab |
 | `r` | Reload the directory |
 
-Drag a file from the tree onto an editor pane to load it there. The receiving pane also accepts same-host file paths and plain text from Rex. Drop a directory on the tree to browse it. In an editor pane, click to position the cursor, drag to select, and scroll with the wheel. Cross-host file transfers require a data stream and are outside the current implementation.
+**Drop files on the tree to copy them.** Drop on a folder to copy into it, on a file to use its parent folder, or on empty space to use the tree root. Originals stay in place. The tree reveals the copy and skips existing names. Dropping a directory on the tree opens it for browsing.
+
+**Drop a file on an editor pane to open it.** Editor panes also accept plain text at the drop position. Click to position the cursor, drag to select, and scroll with the wheel. File drops require a path on the same host as the editor.
 
 | In Neovim | Action |
 | --- | --- |

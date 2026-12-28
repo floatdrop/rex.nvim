@@ -234,7 +234,9 @@ child = vim.system(command, {
   stderr = function(_, bytes) if bytes then io.stderr:write(bytes) end end,
 }, function(result) exit_code = result.code end)
 
-notify("nvim_ui_attach", 80, 24, { ext_multigrid = true, rgb = true })
+-- Rex panes and tabs already represent the buffers. Externalizing the
+-- tabline keeps bufferline.nvim from drawing a second set of tabs.
+notify("nvim_ui_attach", 80, 24, { ext_multigrid = true, ext_tabline = true, rgb = true })
 local partial = ""
 input:read_start(vim.schedule_wrap(function(err, bytes)
   assert(not err, err)
