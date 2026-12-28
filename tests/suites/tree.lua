@@ -114,7 +114,7 @@ for _, answer in ipairs({ "n", "y" }) do
   T.key(tree, answer)
   T.wait("the question to close", function() return not T.screen(tree):find("erase gone.txt", 1, true) end)
 end
-T.wait("the file to go", function() return not read("gone.txt") end)
+T.wait("the file to go", function() return not read("gone.txt") and not find("gone.txt") end)
 T.pass("without a trash, deleting asks once more and says so")
 
 -- Offering Rex's own drags would take the mouse away from the tree.

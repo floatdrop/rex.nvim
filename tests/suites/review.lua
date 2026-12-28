@@ -1,17 +1,8 @@
 -- Downloads the bundled plugins, so it needs a network connection.
 local T = ...
-local function git(...)
-  local result = vim.system({ "git", "-C", T.root, "-c", "user.name=Test", "-c", "user.email=test@example.com",
-    "-c", "commit.gpgsign=false", ... }, { text = true }):wait()
-  assert(result.code == 0, result.stderr)
-end
+local git = T.git
 local agent = T.shell(T.root, "/bin/cat")
-local function review(from, ...)
-  local ok, out = T.try("do", "-s", T.sid, "-b", from, "review", "path=" .. T.root, "--json", ...)
-  if not ok then return nil, out end
-  out = vim.json.decode(out)
-  return out.result or out
-end
+local review = T.review
 local function refused(reason, ...)
   local result, err = review(agent, ...)
   assert(not result and err:find(reason, 1, true), ("Expected %q, got %s"):format(reason, err or vim.inspect(result)))
@@ -35,16 +26,7 @@ T.write(T.root .. "/a.lua", { "local a = 1", "local b = 3", "local c = 4", "retu
 git("commit", "-qam", "Change a")
 T.write(T.root .. "/lib/b.lua", { "return 2" })
 
--- The panes of a review: the list, the old and the new version.
-local function panes()
-  local list = T.wait("a pane", function()
-    for _, id in ipairs(T.blocks("nvim.view")) do if id ~= project.view then return id end end
-  end)
-  T.resize(list, 40, 20)
-  T.wait("the list", function() return T.title(list):find("Changed files", 1, true) end, 80000)
-  local old = T.new_block("nvim.view", { project.view, list }, 70, 20)
-  return list, old, T.new_block("nvim.view", { project.view, list, old }, 70, 20)
-end
+local function panes() return T.review_panes({ project.view }) end
 local opened = assert(review(agent, "base=main"))
 assert(opened.message:find("next message to cat", 1, true), opened.message)
 local list, old, new = panes()
@@ -58,13 +40,7 @@ T.pass("an agent opens a review of its branch in three panes, with committed and
 T.focus(new)
 T.wait("the keys of the review", function() return T.state(new).active end)
 vim.wait(400)
-local function comment(text)
-  T.key(new, "i")
-  T.shows(new, "Suggestion")
-  T.type(new, text)
-  T.key(new, "ctrl+s")
-  T.wait("the comment", function() return T.screen(new):find(text, 1, true) and not T.screen(new):find("TAB to switch", 1, true) end)
-end
+local function comment(text) T.comment(new, text) end
 comment("Why four?")
 T.key(new, "tab")
 T.shows(new, "return 2")

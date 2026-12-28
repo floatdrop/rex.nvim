@@ -21,6 +21,6 @@ Each project's socket, log and unsaved text are in `~/.local/state/rex.nvim`.
 
 `:RexVsplit`, `:RexSplit` and `:RexTab` open a file or the current buffer in a pane, `:RexTree` goes to the tree, and `:RexTerminal [command]` opens a Rex terminal. In Neovim, `require("rex_nvim")` has `open`, `terminal`, `layer`, `review`, `tree`, `zoom` and `navigate`.
 
-`rex do review` takes `path=FOLDER`, `base=BRANCH` and `target=BRANCH`. A review runs in a Neovim of its own.
+`rex do review` takes `path=FOLDER`, `base=BRANCH`, `target=BRANCH` and `title=TEXT`, the name of the tab. A review runs in a Neovim of its own.
 
 `rex do open_project` takes `root=FOLDER`, `path=FILE` and `clean=true`, which leaves out the bundled configuration.

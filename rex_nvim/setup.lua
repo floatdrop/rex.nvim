@@ -96,7 +96,10 @@ local function reopen(ctx, root, file, review)
   for _, block in ipairs(result and result.blocks or {}) do
     if block.flavor == "dev.floatdrop.rex.nvim.view" then
       local shown = ask(ctx, block.block_id, "open", { root = root, path = file, review = review })
-      if shown and shown.view then return shown end
+      if shown and shown.view then
+        shown.window_id = block.window_id
+        return shown
+      end
     end
   end
 end
@@ -276,6 +279,8 @@ return function(options)
     local message = agent and ("The review is open. The comments arrive here as the next message to %s, "
       .. "once the person finishes. End your turn now and wait for them."):format(agent)
       or "The review is open. The comments go to the clipboard."
+    local title = (args.title or ""):gsub("%s+", " "):match("^ ?(.-) ?$")
+    if title == "" then title = nil end
 
     local open_review = reopen(ctx, root, nil, request)
     if open_review then
@@ -283,10 +288,14 @@ return function(options)
       switch_app(ctx, open_review.view)
       if other.base ~= base or other.target ~= target then
         message = "Another review of this project was open already, and is shown instead. " .. message
+      elseif title then
+        rex.call("session.set_window_label", {
+          session_id = ctx.session_id, window_id = open_review.window_id, label = title,
+        })
       end
       return { view = open_review.view, message = message }
     end
-    local tab = new_tab(ctx, { root = root, review = request }, "Review " .. (root:match("[^/]+$") or "/"), function(editor)
+    local tab = new_tab(ctx, { root = root, review = request }, title or "Review " .. (root:match("[^/]+$") or "/"), function(editor)
       return rex.layout.block { flavor = flavor .. "view", options = { editor_id = editor } }
     end)
     return { window_id = tab.window_id, view = tab.block_ids[1], message = message }
@@ -333,9 +342,10 @@ return function(options)
     description = "Open a tab where a person reviews the changes in a project and comments on them. "
       .. "Run from a coding agent's pane, it sends the comments to that agent at the end. "
       .. "path is a folder in the project. base is a branch or commit to compare with, "
-      .. "and target a branch other than the current one. Without them it shows what is not committed.",
+      .. "and target a branch other than the current one. Without them it shows what is not committed. "
+      .. "title names the tab, and should say in a few words what the changes are about.",
     category = "rex.nvim", keywords = "diff comments agent git",
-    args = { path = "string?", base = "string?", target = "string?" },
+    args = { path = "string?", base = "string?", target = "string?", title = "string?" },
     run = review,
   }
 

@@ -252,6 +252,46 @@ function T.lua(code)
   end
 end
 
+function T.git(...)
+  local result = vim.system({ "git", "-C", T.root, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+    "-c", "commit.gpgsign=false", ... }, { text = true }):wait()
+  assert(result.code == 0, result.stderr)
+end
+
+--- Ask for a review from a pane. Returns its result, or nil and the error.
+function T.review(from, ...)
+  local ok, out = T.try("do", "-s", T.sid, "-b", from, "review", "path=" .. T.root, "--json", ...)
+  if not ok then return nil, out end
+  out = vim.json.decode(out)
+  return out.result or out
+end
+
+--- The panes of a new review: the list, the old and the new version.
+function T.review_panes(known)
+  known = vim.list_extend({}, known)
+  local list = T.wait("a pane", function()
+    for _, id in ipairs(T.blocks("nvim.view")) do if not vim.tbl_contains(known, id) then return id end end
+  end)
+  T.resize(list, 40, 20)
+  T.wait("the list", function() return T.title(list):find("Changed files", 1, true) end, 80000)
+  known[#known + 1] = list
+  local old = T.new_block("nvim.view", known, 70, 20)
+  known[#known + 1] = old
+  return list, old, T.new_block("nvim.view", known, 70, 20)
+end
+
+--- Comment on the line of the cursor in a review.
+function T.comment(id, text)
+  T.key(id, "i")
+  T.shows(id, "Suggestion")
+  T.type(id, text)
+  T.key(id, "ctrl+s")
+  T.wait("the comment", function()
+    local screen = T.screen(id)
+    return screen:find(text, 1, true) and screen:find("NORMAL", 1, true) and not screen:find("TAB to switch", 1, true)
+  end)
+end
+
 --- Open the project and run Ex commands. Returns the panes and the process ID.
 function T.open_with(...)
   local tab = T.open()

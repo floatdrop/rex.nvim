@@ -80,7 +80,7 @@ A coding agent in a Rex terminal can ask you to review its changes. A tab opens 
 
 ```sh
 rex do -b "$REX_BLOCK" review            # what is not committed
-rex do -b "$REX_BLOCK" review base=main  # the whole branch
+rex do -b "$REX_BLOCK" review base=main title="Fix login redirect"  # the whole branch, and a name for the tab
 ```
 
 This skill tells Claude Code when and how to do that:

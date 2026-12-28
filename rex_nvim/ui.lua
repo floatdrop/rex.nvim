@@ -10,7 +10,7 @@ assert(input:open(0))
 assert(output:open(1))
 
 local daemon = dofile(dir .. "/daemon.lua")
-local editor, failure = daemon.connect(root, kind, arg[5])
+local editor, failure = daemon.connect(root, kind, arg[4], arg[5])
 if not editor then
   io.stderr:write(failure)
   os.exit(1)

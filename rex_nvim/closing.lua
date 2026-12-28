@@ -7,8 +7,8 @@
 -- Rex keeps closed panes for undo, and their bridge with them. The plugin tells
 -- us that they are hidden, which is the time to ask about unsaved changes.
 local api, fn, uv = vim.api, vim.fn, vim.uv
-local base = vim.v.servername:gsub("%.sock$", "")
-local store_path = base .. ".unsaved"
+-- All reviews of a project share this file, so the next one restores the text.
+local store_path = vim.v.servername:gsub("%.sock$", ""):gsub("%-%x+$", "") .. ".unsaved"
 
 return function(client)
   local M = {}
@@ -84,7 +84,12 @@ return function(client)
   end
 
   local function save()
+    -- No one would see a question. What cannot be written is stored.
+    local confirm = vim.o.confirm
+    vim.o.confirm = false
     for _, info in ipairs(unsaved()) do
+      -- review.nvim sets this on files that can be written.
+      if client.review then vim.bo[info.bufnr].readonly = false end
       -- Writing a file that something else changed would ask, with no one there.
       local known = vim.b[info.bufnr].rex_file_time
       local now = fn.getftime(info.name)
@@ -92,6 +97,7 @@ return function(client)
         api.nvim_buf_call(info.bufnr, function() pcall(vim.cmd, "silent write") end)
       end
     end
+    vim.o.confirm = confirm
   end
 
   local function quit()
@@ -220,8 +226,12 @@ return function(client)
       if editor.chan == chan then editor.hidden = hidden end
     end
     if visible() then
-      asked = false
+      gone, asked = false, false
       cancel()
+    elseif client.review then
+      -- Undo is not worth a Neovim that keeps running. The comments are on disk,
+      -- and the next review shows them. Wait in case the tab only moves.
+      vim.defer_fn(function() if not visible() then closed() end end, 1000)
     elseif #unsaved() > 0 then
       ask()
     end

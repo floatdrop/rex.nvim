@@ -77,10 +77,13 @@ function daemon.failure(root, kind)
   return "Neovim did not start.\n" .. table.concat(uv.fs_stat(log) and vim.fn.readfile(log, "", 20) or {}, "\n")
 end
 
---- review: what to review, as JSON, if that is the kind.
-function daemon.connect(root, kind, review)
+--- id is the block of the editor, and review is what to review, as JSON. Each
+--- review has its own Neovim, because one that Rex keeps for undo still runs.
+function daemon.connect(root, kind, id, review)
   local path = base_path(root, kind)
-  local sock, log = path .. ".sock", path .. ".log"
+  local log = path .. ".log"
+  if kind == "review" then path = path .. "-" .. id:match("%x+$") end
+  local sock = path .. ".sock"
   local pipe = try(sock)
   if pipe then return pipe end
   return locked(path .. ".lock", function()
