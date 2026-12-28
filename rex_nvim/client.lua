@@ -184,13 +184,17 @@ end
 -- A pane without a file continues with the last one that is not on screen.
 local function next_buffer()
   local buffers = fn.getbufinfo({ buflisted = 1 })
-  table.sort(buffers, function(a, b) return a.lastused > b.lastused end)
+  table.sort(buffers, function(a, b)
+    if a.lastused ~= b.lastused then return a.lastused > b.lastused end
+    return a.bufnr > b.bufnr
+  end)
   local shown = {}
   for _, view in pairs(views) do
     if bridges[view.chan] and valid(view.win) then shown[api.nvim_win_get_buf(view.win)] = true end
   end
   for _, info in ipairs(buffers) do
-    if info.name ~= "" and not shown[info.bufnr] and vim.bo[info.bufnr].buftype == "" then return info.bufnr end
+    local content = info.name ~= "" or info.changed == 1
+    if content and not shown[info.bufnr] and vim.bo[info.bufnr].buftype == "" then return info.bufnr end
   end
   return api.nvim_create_buf(true, false)
 end
@@ -423,6 +427,13 @@ vim.g.clipboard = {
 
 local files = dofile(dir .. "/files.lua")(function(data) broadcast("send", data) end)
 
+local closing = dofile(dir .. "/closing.lua") {
+  edit = function(path)
+    edit(base, path)
+    return api.nvim_win_get_buf(base)
+  end,
+}
+
 -- Windows whose Rex block closed while no bridge was listening.
 local function prune()
   for id, view in pairs(views) do
@@ -430,11 +441,15 @@ local function prune()
   end
 end
 
-function M.connect(chan)
+function M.connect(chan, info)
   for other in pairs(bridges) do
     if not next(api.nvim_get_chan_info(other)) then bridges[other] = nil end
   end
   bridges[chan] = true
+  for _, old in ipairs(closing.connected(chan, info)) do
+    if bridges[old] then notify(old, "quit") end
+    bridges[old] = nil
+  end
   if vim.v.vim_did_enter == 0 then return false end
   notify(chan, "send", { theme = colors })
   vim.defer_fn(prune, 10000)
@@ -447,6 +462,8 @@ function M.request(chan, req)
     req.chan = chan
     attach(req)
     if req.token and views[id] then opening = id end
+  elseif req.hidden ~= nil then
+    closing.hidden(chan, req.hidden)
   elseif req.files then
     files(id, req.files)
   elseif req.error then
@@ -593,6 +610,7 @@ on("VimEnter", function()
   vim.o.hidden = true
   local first = api.nvim_win_get_buf(base)
   recover()
+  closing.restore()
   api.nvim_win_set_buf(base, scratch())
   if api.nvim_buf_is_valid(first) and replaceable(first) then api.nvim_buf_delete(first, {}) end
   -- Each pane draws its own status line and shares that row with messages.

@@ -17,16 +17,20 @@ local function release(editor)
   if editor.process then editor.process:close_stdin() end
 end
 
-local function send(block, message)
-  local editor = block.cache.editor
-  message.id = block.id
+local function tell(editor, message)
   local line = assert(rex.json.encode(message)) .. "\n"
   if editor.pending then
     table.insert(editor.pending, line)
   elseif editor.process and not editor.stopped then
-    local ok, err = editor.process:write(line)
-    if not ok then block.cache.error = err end
+    return editor.process:write(line)
   end
+  return true
+end
+
+local function send(block, message)
+  message.id = block.id
+  local ok, err = tell(block.cache.editor, message)
+  if not ok then block.cache.error = err end
 end
 
 local function attach(view)
@@ -110,6 +114,7 @@ local function run(editor, options)
   local partial = ""
   local proc, err = rex.exec.start({
     nvim, "--clean", "-i", "NONE", "-l", driver, options.root, options.clean and "clean" or "bundled",
+    options.session_id, editor.id,
   }, {
     cwd = options.root,
     env = { PATH = rex.exec.login_path() },
@@ -168,7 +173,7 @@ rex.block_type {
   },
   create = function(self)
     local editor = editor_for(self.id)
-    editor.session, editor.root = self.options.session_id, self.options.root
+    editor.id, editor.session, editor.root = self.id, self.options.session_id, self.options.root
     self:after(0, function()
       editor.error = supervise(editor, self.options)
       if editor.error then return redraw(editor) end
@@ -318,18 +323,31 @@ rex.block_type {
   end,
 }
 
+-- Rex keeps a closed pane for undo without telling it. It is in no window then.
+local function track(editor, placed)
+  local visible = editor.tree ~= nil and placed[editor.tree.id] or false
+  for id in pairs(editor.views) do visible = visible or placed[id] or false end
+  if visible ~= (editor.visible or false) then tell(editor, { hidden = not visible, global = true }) end
+  editor.visible = visible
+end
+
 rex.on("session_view_changed", function(ctx)
-  local snapshot
+  local snapshot, placed
   for _, editor in pairs(editors) do
-    if editor.session == ctx.session_id and next(editor.views) then
-      snapshot = snapshot or rex.call("session.view", { session_id = ctx.session_id })
-      if not snapshot then return end
+    if editor.session == ctx.session_id and (editor.tree or next(editor.views)) then
+      if not snapshot then
+        snapshot, placed = rex.call("session.view", { session_id = ctx.session_id }), {}
+        if not snapshot then return end
+        for _, window in ipairs(snapshot.windows) do
+          for _, layer in ipairs(window.layers) do
+            for _, block in ipairs(layer.blocks) do placed[block.block_id] = true end
+          end
+        end
+      end
+      track(editor, placed)
       for _, window in ipairs(snapshot.windows) do
         local view = editor.views[window.focused_block_id]
-        if window.window_id == snapshot.active_window_id and view then
-          send(view, { focus = true })
-          return
-        end
+        if window.window_id == snapshot.active_window_id and view then send(view, { focus = true }) end
       end
     end
   end

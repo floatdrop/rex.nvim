@@ -11,7 +11,7 @@ local from_helper = assert(uv.new_pipe(false))
 -- Rex.app starts its server with a shorter PATH than an interactive shell.
 -- The Current directory follows the selected server release channel.
 local function executable()
-  if arg[1] then return arg[1] end
+  if arg[2] then return arg[2] end -- arg[1] is the version of these files
   local bin = vim.env.REX_BIN_DIR
   if bin and vim.fn.executable(bin .. "/rex") == 1 then return bin .. "/rex" end
   local path = vim.fn.exepath("rex")
@@ -22,7 +22,7 @@ local function executable()
   return mac
 end
 local rex = executable()
-vim.env.REX_NVIM_BINARY = vim.v.progpath
+vim.env.REX_NVIM_BINARY, vim.env.REX_NVIM_REX = vim.v.progpath, rex
 vim.env.REX_PLUGIN_PIPES = "0,1"
 
 local function declare(line)

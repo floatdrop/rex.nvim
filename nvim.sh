@@ -1,0 +1,1 @@
+rex_nvim/nvim.sh

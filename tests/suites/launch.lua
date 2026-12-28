@@ -41,7 +41,7 @@ local function check(...)
     T.type(shell, line)
     T.key(shell, "enter")
   end
-  run(". '" .. vim.fs.dirname(T.here) .. "/rex_nvim/nvim.sh'")
+  run(". '" .. T.dir .. "/rex_nvim/nvim.sh'")
   run("nvim three.txt")
   shows(first.view, "src/three.txt")
   T.wait("the editor to have focus", function() return T.focused() == first.view end)

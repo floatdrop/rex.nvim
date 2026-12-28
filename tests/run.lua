@@ -67,15 +67,44 @@ local function attach(code)
   return client, function() return table.concat(out) end
 end
 
---- Close a pane the way the app does. Rex holds it for undo while the client
---- that closed it stays attached. Returns the function that ends that.
+--- Close a pane or a tab the way the app does. Rex holds it for undo while the
+--- client that closed it stays attached. Returns the function that ends that,
+--- or that undoes the close if its argument is true.
 function T.close_undoable(id)
+  local tab = id:match("^window:")
+  local undo = T.dir .. "/undo-" .. #T.clients
   local client = attach(([[
-    assert(rex.call("block.close", { session_id = %q, block_id = %q, undoable_for_secs = 60 }))
-    rex.sleep(30)
-  ]]):format(T.sid, id))
-  T.wait("the pane to close", function() return not T.cli("block", "ls", "-s", T.sid, "--json"):find(id, 1, true) end)
-  return function() client:kill("sigterm") client:wait(5000) end
+    assert(rex.call(%q, { session_id = %q, %s = %q, undoable_for_secs = 60 }))
+    for _ = 1, 300 do
+      if rex.fs.exists(%q) then assert(rex.call("client.undo_close", {})) rex.sleep(30) end
+      rex.sleep(0.1)
+    end
+  ]]):format(tab and "session.close_window" or "block.close", T.sid, tab and "window_id" or "block_id", id, undo))
+  T.wait("it to close", function() return not T.cli("block", "ls", "-s", T.sid, "--json"):find(id, 1, true) end)
+  return function(back)
+    if back then return T.write(undo, {}) end
+    client:kill("sigterm")
+    client:wait(5000)
+  end
+end
+
+--- Decide the answer to the next question. nil closes it without an answer.
+function T.answer(answer)
+  uv.fs_unlink(dir .. "/question")
+  uv.fs_unlink(dir .. "/answer")
+  if answer then
+    local file = assert(io.open(dir .. "/answer", "w"))
+    file:write(answer)
+    file:close()
+  end
+end
+
+function T.question()
+  local file = io.open(dir .. "/question")
+  if not file then return end
+  local text = file:read("*a")
+  file:close()
+  return text ~= "" and vim.json.decode(text) or nil
 end
 
 --- Show a pane in a stand-in for the app. Returns a function that lists the
@@ -124,7 +153,7 @@ end
 
 function T.start()
   T.server = vim.system({
-    rex, "server", "run", "--listen", endpoint, "--config", dir .. "/rex.lua", "--state-dir", dir .. "/rex",
+    rex, "server", "run", "--listen", endpoint, "--config", dir .. "/init.lua", "--state-dir", dir .. "/rex",
     "--log-level", "warn",
   }, { env = clean_env(), clear_env = true, stderr = function(_, data)
     if data then T.log = (T.log or "") .. data end
@@ -222,14 +251,42 @@ function T.lua(code)
   end
 end
 
+--- Open the project and run Ex commands. Returns the panes and the process ID.
+function T.open_with(...)
+  local tab = T.open()
+  for _, command in ipairs({ ... }) do T.ex(tab.view, command) end
+  vim.wait(150)
+  return tab, T.pid(tab.view)
+end
+
+--- Type at the start of a file and leave it unsaved.
+function T.edit(view, path, text)
+  T.ex(view, "edit " .. path)
+  T.wait(path, function() return T.state(view).path == path end)
+  T.type(view, "I" .. text)
+  T.key(view, "escape")
+  T.wait("the edit", function() return T.state(view).modified end)
+end
+
+function T.shows(view, text) T.wait(text, function() return T.screen(view):find(text, 1, true) end) end
+function T.ends(pid, what) T.wait(what or "Neovim to quit", function() return not T.alive(pid) end, 8000) end
+
 function T.pid(id) return T.state(id).pid end
 function T.alive(pid) return uv.kill(pid, 0) == 0 end
 
 vim.fn.writefile({
-  ('package.path = %q .. "/?.lua;" .. package.path'):format(vim.fs.dirname(here)),
-  ('require("rex_nvim.setup") { nvim = %q, rex = %q }'):format(vim.v.progpath, rex),
-}, dir .. "/rex.lua")
-assert(uv.fs_symlink(vim.fs.dirname(here) .. "/rex_nvim", dir .. "/rex_nvim"))
+  -- Only the real app can show a question. T.answer sets what a person picks.
+  ('local dir = %q'):format(dir),
+  'rex.ui.pick = function(question)',
+  '  rex.fs.write(dir .. "/question", rex.json.encode(question))',
+  '  local answer = rex.fs.read(dir .. "/answer")',
+  '  if answer then return answer end',
+  '  return nil, "cancelled"',
+  'end',
+  ('require("rex_nvim") { nvim = %q, rex = %q }'):format(vim.v.progpath, rex),
+}, dir .. "/init.lua")
+-- Installed as the README says, next to Rex's init.lua.
+assert(uv.fs_symlink(vim.fs.dirname(here), dir .. "/rex_nvim"))
 
 local ok, err = xpcall(function()
   T.start()

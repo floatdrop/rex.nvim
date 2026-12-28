@@ -314,8 +314,13 @@ end))
 
 request("nvim_get_api_info", {}, function(_, info)
   channel = info[1]
+  -- For Neovim to find out whether its panes were closed or Rex restarts.
+  local info = {
+    session = arg[3], editor = arg[4], server = vim.env.REX_SERVER, rex = vim.env.REX_NVIM_REX,
+    clean = arg[2] == "clean",
+  }
   local function connect()
-    request("nvim_exec_lua", { "return require('rex_nvim').connect(...)", { channel } }, function(err, done)
+    request("nvim_exec_lua", { "return require('rex_nvim').connect(...)", { channel, info } }, function(err, done)
       if err then vim.defer_fn(connect, 50) elseif done then events.ready() end
     end)
   end

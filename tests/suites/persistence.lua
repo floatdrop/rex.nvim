@@ -11,14 +11,6 @@ T.type(tab.view, "jIunsaved ")
 T.key(tab.view, "escape")
 T.wait("the edit", function() return T.state(tab.view).modified end)
 
-T.cli("window", "close", "-s", T.sid, tab.window_id)
-vim.wait(600)
-assert(T.alive(pid), "Closing the tab must not stop Neovim")
-tab = T.open()
-T.equal(T.pid(tab.view), pid, "Reopening reconnects")
-T.wait("the unsaved text", function() return T.screen(tab.view):find("unsaved second", 1, true) end)
-T.pass("closing the tab keeps unsaved work, and opening the project again shows it")
-
 T.wait("the cursor", function() return T.state(tab.view).cursor[1] == 2 end)
 local window = T.state(tab.view).window
 vim.wait(2500) -- Rex saves block state two seconds after a change.
@@ -30,7 +22,12 @@ T.equal({ T.pid(tab.view), T.state(tab.view).window }, { pid, window }, "The sam
 T.wait("its text", function() return T.screen(tab.view):find("unsaved second", 1, true) end)
 T.pass("a plugin restart reconnects the pane to the same Neovim window")
 
+T.cli("api", "call", "server.plugin_restart", '{"name":"rex.nvim"}')
+vim.wait(3500)
+assert(T.alive(pid), "Neovim does not take a restart for closed panes")
+
 T.stop()
+vim.wait(2500)
 assert(T.alive(pid), "Stopping the server must not stop Neovim")
 T.start()
 T.resize(tab.view, 62, 12)
