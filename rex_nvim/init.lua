@@ -49,8 +49,25 @@ local function redraw(editor)
   for _, view in pairs(editor.views) do view:redraw() end
 end
 
+-- Numbers from 16 up are shades and tints of a dark theme: 232 to 255 go from
+-- its background to its text, the others mix red, green and blue in six steps.
+-- A light theme needs their counterparts. Rex picks one, and draws it.
+local function for_both(color)
+  if type(color) ~= "number" or color < 16 then return color end
+  if color >= 232 then return { dark = color, light = 487 - color } end
+  local r, g, b = math.floor((color - 16) / 36), math.floor((color - 16) / 6) % 6, (color - 16) % 6
+  local most = math.max(r, g, b)
+  local add = 5 - most
+  if r == g and g == b then return { dark = color, light = 231 - (color - 16) } end
+  return { dark = color, light = 16 + 36 * (r + add) + 6 * (g + add) + b + add }
+end
+
+local function style(spec)
+  spec.fg, spec.bg = for_both(spec.fg), for_both(spec.bg)
+  return rex.tui.style(spec)
+end
+
 local function set_theme(editor, theme)
-  local style = rex.tui.style
   editor.theme = {
     file = style { fg = theme.fg, bg = theme.bg }, directory = style { fg = theme.directory, bg = theme.bg },
     selected = style { fg = theme.fg, bg = theme.selected, bold = true },
@@ -84,7 +101,7 @@ local function show(view, frame)
       if editor.outline then editor.outline.cache.follow(editor.outline) end
     end
   end
-  for key, spec in pairs(frame.styles or {}) do frame.styles[key] = rex.tui.style(spec) end
+  for key, spec in pairs(frame.styles or {}) do frame.styles[key] = style(spec) end
   view.cache.frame = frame
   view:redraw()
 end

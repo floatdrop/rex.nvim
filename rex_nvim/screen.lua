@@ -4,6 +4,10 @@ local screen = { events = {} }
 local events = screen.events
 local grids, attributes = {}, {}
 local foreground, background
+-- Without termguicolors, colors are numbers in the theme of the Rex app, and no
+-- color is that theme's own text or background. As the other of the two, for a
+-- cursor or reversed text, the ends of its shades are close enough.
+local full_color, darkest, lightest = true, 16, 231
 local cursor, messages
 local blank = { " ", 0 }
 local modes, mode = {}, 0
@@ -23,15 +27,19 @@ local function ensure(id)
 end
 
 local function color(value)
-  if value and value >= 0 then return ("#%06x"):format(value) end
+  if value and value >= 0 then return full_color and ("#%06x"):format(value) or value end
+end
+
+function events.option_set(name, value)
+  if name == "termguicolors" then full_color = value end
 end
 
 function events.default_colors_set(fg, bg)
   foreground, background = color(fg), color(bg)
 end
 
-function events.hl_attr_define(id, rgb)
-  attributes[id] = rgb
+function events.hl_attr_define(id, rgb, terminal)
+  attributes[id] = { [true] = rgb, [false] = terminal }
 end
 
 -- Neovim leaves it to the UI to mix a window that has 'winblend' with what is
@@ -39,10 +47,12 @@ end
 local mixes = {}
 
 local function mix(top, below)
-  local rgb = attributes[top[2]]
-  local amount = rgb and rgb.blend or 0
+  local attribute = attributes[top[2]]
+  local amount = attribute and attribute[true].blend or 0
   if amount == 0 then return top end
   local through = top[1] == " "
+  -- Numbers cannot be mixed, but what is below can still show.
+  if not full_color then return through and below or top end
   local key = ("(%s %s %s)"):format(top[2], below[2], through)
   mixes[key] = mixes[key] or { top = top[2], below = below[2], through = through, amount = amount / 100 }
   return { through and below[1] or top[1], key }
@@ -68,10 +78,11 @@ function style(id)
     result.bg = blend(mixed.amount, below.bg, top.bg)
     return result
   end
-  local rgb = attributes[id] or {}
-  local fg = color(rgb.foreground) or foreground
-  local bg = color(rgb.background) or background
-  if rgb.reverse then fg, bg = bg, fg end
+  local rgb = attributes[id] and attributes[id][full_color] or {}
+  local fg = color(rgb.foreground) or full_color and foreground or nil
+  local bg = color(rgb.background) or full_color and background or nil
+  if rgb.reverse and full_color then fg, bg = bg, fg
+  elseif rgb.reverse then fg, bg = bg or darkest, fg or lightest end
   local underline = rgb.undercurl and "curly" or rgb.underdouble and "double"
     or (rgb.underline or rgb.underdotted or rgb.underdashed) and true or nil
   return {
@@ -245,9 +256,10 @@ end
 local function cursor_style(status)
   local info = modes[mode + 1] or {}
   if info.cursor_shape == "horizontal" then
-    return { fg = foreground, bg = background, underline = true, bold = true }
+    return { fg = full_color and foreground or nil, bg = full_color and background or nil, underline = true, bold = true }
   end
   local accent = info.cursor_shape == "vertical" and status and status.insert
+  if not full_color then return { fg = darkest, bg = accent or lightest } end
   return { fg = background or "#000000", bg = accent or foreground or "#ffffff" }
 end
 
@@ -311,7 +323,7 @@ function screen.render(id, view)
   end
   -- The last row is the status line unless a prompt or a float covers it.
   if state.status and not prompt then
-    frame.styles.status = { fg = foreground, bg = state.status.bg }
+    frame.styles.status = { fg = full_color and foreground or nil, bg = state.status.bg }
     frame.lines[height] = {}
     status_runs(state.status, width, frame.styles, frame.lines[height])
   end

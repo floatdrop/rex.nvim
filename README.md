@@ -7,13 +7,16 @@ An IDE that runs inside [Rex](https://www.superlogical.com/rex/). Neovim edits t
 - **Every split is a Rex pane.** `:vsplit`, `:help` and `:tabedit` open Rex panes and tabs, also when a plugin calls them.
 - **Files move by drag and drop.** Drop files on the tree to copy them in, or drag them inside the tree to move them.
 - **Restarts lose nothing.** Unsaved text and undo history survive a restart of the plugin or the Rex server.
+- **It looks like Rex.** Colors come from your Rex theme and change with it, also between light and dark.
 - **It comes configured.** Search, completion, language servers, formatting and git work right away. Your own `~/.config/nvim` is neither read nor changed.
 
 | Search in the project | Git with lazygit |
 | --- | --- |
 | ![Search results with a preview in a floating pane](assets/search.png) | ![Lazygit in a floating pane](assets/lazygit.png) |
 
-<img src="assets/drag.png" width="400" alt="Dragging notes.txt onto the launch folder in the tree">
+| A light Rex theme | Moving a file in the tree |
+| --- | --- |
+| ![The same panes in a light theme](assets/light.png) | <img src="assets/drag.png" width="400" alt="Dragging notes.txt onto the launch folder in the tree"> |
 
 *These are real panes, captured with `rex capture` and drawn without the app's window.*
 
@@ -30,7 +33,14 @@ rex config reload
 
 Open a new Rex terminal, go to a project and type `nvim`. The first start downloads the plugins, which usually takes 10 to 20 seconds. The pane lists what is still missing.
 
-To update, run `git -C ~/.config/rex/rex_nvim pull` and `rex config reload`.
+### Update
+
+```sh
+git -C ~/.config/rex/rex_nvim pull
+rex config reload
+```
+
+Then close the tabs of open projects and open them again, because their Neovim still runs the old version. To update the Neovim plugins, run `:lua vim.pack.update()` and confirm with `:write`.
 
 ## Use
 
@@ -76,6 +86,8 @@ vim.cmd.colorscheme("tokyonight")
 vim.g.rex_test = "make check" -- the command for Space r r
 vim.g.autoformat = false      -- do not format on save
 ```
+
+Without a color scheme of your own, the editor uses the theme that you chose in Rex's settings.
 
 Language servers start when their program is installed. `:Mason` installs more.
 

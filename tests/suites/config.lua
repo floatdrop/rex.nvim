@@ -10,9 +10,27 @@ T.wait("line numbers and text", function() return T.screen(view):find("local val
 local messages = T.lua("return vim.fn.execute('messages')")
 assert(messages:find("Installing plugins", 1, true), "The messages are really those of the editor")
 assert(not messages:find("[Ee]rror") and not messages:find("E%d+:"), messages)
-local html = T.cli("capture", "-s", T.sid, "-b", view, "--format=html")
-assert(html:lower():find("cba6f7") or html:find("203, 166, 247") or html:find("203,166,247"), "Catppuccin highlights keywords")
 T.pass("the bundled configuration starts without errors")
+
+-- Rex draws a number in its theme. The capture shows which number it uses.
+local function html(id) return T.cli("capture", "-s", T.sid, "-b", id or view, "--format=html") end
+local function uses(number, id)
+  T.wait("color " .. number, function() return html(id):find(("palette-%d);"):format(number), 1, true) end)
+end
+uses(5) -- keywords
+uses(234) -- the line of the cursor
+uses(237, tab.tree)
+assert(not html():find("rgb(", 1, true), "Only colors of the theme: " .. (html():match("rgb%b()") or ""))
+for _, id in ipairs({ view, tab.tree }) do T.call(id, "set_theme", { background = "#ffffff", foreground = "#202020", scheme = "light" }) end
+uses(253)
+uses(250, tab.tree)
+assert(not html():find("palette-234);", 1, true), "No dark shades in a light theme")
+T.pass("the editor and the tree use the Rex theme, light or dark")
+T.ex(view, "colorscheme habamax")
+T.wait("its own colors", function() return html():find("rgb(", 1, true) end)
+T.ex(view, "colorscheme rex")
+T.wait("the theme again", function() return not html():find("rgb(", 1, true) end)
+T.pass("other color schemes bring their own colors")
 
 T.key(view, "space", "f", "f")
 local layer = T.new_block("nvim.view", { view }, 100, 30)

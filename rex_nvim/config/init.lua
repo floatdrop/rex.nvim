@@ -9,7 +9,7 @@ local options = {
   clipboard = "unnamedplus", confirm = true, cursorline = true, expandtab = true, shiftwidth = 2, tabstop = 2,
   foldlevel = 99, grepprg = "rg --vimgrep", ignorecase = true, smartcase = true, inccommand = "nosplit",
   linebreak = true, list = true, number = true, relativenumber = true, scrolloff = 4, sidescrolloff = 8,
-  signcolumn = "yes", smartindent = true, splitbelow = true, splitright = true, termguicolors = true,
+  signcolumn = "yes", smartindent = true, splitbelow = true, splitright = true,
   timeoutlen = 300, undofile = true, undolevels = 10000, updatetime = 200, winborder = "rounded", wrap = false,
 }
 for name, value in pairs(options) do vim.o[name] = value end
@@ -18,9 +18,7 @@ vim.opt.shortmess:append("WIcCs")
 
 -- Plugins ---------------------------------------------------------------------
 
-local plugins = {
-  { src = "https://github.com/catppuccin/nvim", name = "catppuccin" },
-}
+local plugins = {}
 for _, repository in ipairs({
   "folke/snacks.nvim", "folke/which-key.nvim", "folke/flash.nvim", "nvim-mini/mini.nvim",
   "neovim/nvim-lspconfig", "mason-org/mason.nvim", "nvim-treesitter/nvim-treesitter",
@@ -62,11 +60,11 @@ end
 -- start that includes the one for tree-sitter parsers.
 vim.o.runtimepath = vim.o.runtimepath
 
-require("catppuccin").setup({
-  integrations = { flash = true, gitsigns = true, mason = true, mini = { enabled = true }, snacks = { enabled = true }, which_key = true },
-  lsp_styles = { underlines = { errors = { "undercurl" }, warnings = { "undercurl" }, hints = { "undercurl" }, information = { "undercurl" } } },
-})
-vim.cmd.colorscheme("catppuccin-mocha")
+-- The colors of Rex's own theme, from colors/rex.lua. Every other color scheme
+-- brings its own, which needs termguicolors.
+vim.opt.runtimepath:append(vim.fs.dirname(vim.env.REX_NVIM_CLIENT) .. "/config")
+vim.api.nvim_create_autocmd("ColorSchemePre", { callback = function() vim.o.termguicolors = true end })
+vim.cmd.colorscheme("rex")
 
 require("mini.icons").setup()
 require("mini.ai").setup()

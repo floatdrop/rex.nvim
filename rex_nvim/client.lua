@@ -66,15 +66,16 @@ end
 
 -- Colors ---------------------------------------------------------------------
 
+-- Without termguicolors, colors are numbers in the theme of the Rex app.
 local function hl(name, key)
-  local value = api.nvim_get_hl(0, { name = name, link = false })[key]
-  return value and ("#%06x"):format(value) or nil
+  local value = api.nvim_get_hl(0, { name = name, link = false })[vim.o.termguicolors and key or "cterm" .. key]
+  return value and vim.o.termguicolors and ("#%06x"):format(value) or value
 end
 
 local function theme()
-  local fg, bg = hl("Normal", "fg") or "#d0d0d0", hl("Normal", "bg")
+  local fg, bg = hl("Normal", "fg") or vim.o.termguicolors and "#d0d0d0" or nil, hl("Normal", "bg")
   return {
-    fg = fg, bg = bg,
+    fg = fg, bg = bg, on_accent = bg or vim.o.termguicolors and "#000000" or 16,
     status = hl("StatusLine", "bg") or hl("CursorLine", "bg") or bg,
     selected = hl("Visual", "bg") or hl("CursorLine", "bg"),
     target = hl("CursorLine", "bg") or hl("Visual", "bg"),
@@ -97,11 +98,13 @@ local function status(win, buf, is_active)
   local c, left, right = colors, {}, {}
   local mode = api.nvim_get_mode().mode:sub(1, 1)
   local accent = (mode == "i" or mode == "t") and c.insert or mode:match("[vVsS\22]") and c.visual or c.accent
-  if is_active then left[1] = { " " .. (mode_names[mode] or mode) .. " ", c.bg or "#000000", accent, true } end
+  if is_active then left[1] = { " " .. (mode_names[mode] or mode) .. " ", c.on_accent, accent, true } end
   local name = api.nvim_buf_get_name(buf)
   local label = name == "" and "Untitled" or fn.fnamemodify(name, ":~:.")
   if vim.bo[buf].buftype == "quickfix" then label = vim.w[win].quickfix_title or "Quickfix" end
-  left[#left + 1] = { " " .. label, is_active and c.fg or c.dim }
+  local color = c.dim
+  if is_active then color = c.fg end -- which can be nil, the theme's own
+  left[#left + 1] = { " " .. label, color }
   if vim.bo[buf].modified then left[#left + 1] = { " ●", c.changed } end
   if not is_active then return { left = left, right = right, bg = c.status, insert = c.insert } end
   if vim.b[buf].gitsigns_head then left[#left + 1] = { "  " .. vim.b[buf].gitsigns_head, c.dim } end
@@ -572,11 +575,13 @@ on({
 if fn.exists("##BufModifiedSet") == 1 then on("BufModifiedSet", function() changed() end)
 else on("OptionSet", function() changed() end, { pattern = "modified" }) end
 on("User", function() changed() end, { pattern = "GitSignsUpdate" })
-on("ColorScheme", function()
+local function recolor()
   colors = theme()
   broadcast("send", { theme = colors })
   changed()
-end)
+end
+on("ColorScheme", recolor)
+on("OptionSet", recolor, { pattern = "termguicolors" })
 on("WinNew", function()
   local win = api.nvim_get_current_win()
   vim.schedule(function()
