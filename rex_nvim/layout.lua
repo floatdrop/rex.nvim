@@ -63,7 +63,13 @@ function layout.from_view(view, request)
   elseif request.kind ~= "tree" then
     return layout.open(session, id, view.id, request)
   end
-  if editor.tree then return layout.focus(session, editor.tree.id) end
+  if editor.tree then
+    local focused = layout.focus(session, editor.tree.id)
+    if focused then return focused end
+    -- Rex keeps a pane that a person closed for a while, outside of any window,
+    -- so that they can undo it. The tree they are asking for now replaces it.
+    editor.tree:close()
+  end
   return layout.open(session, id, view.id, {
     before = true, ratio = tree_share,
     block = rex.layout.block {

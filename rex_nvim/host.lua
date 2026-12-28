@@ -1,5 +1,5 @@
--- Rex 1.1 preview supports drag/drop in executable plugins. Its Lua helper
--- already dispatches the methods but cannot declare those two flavor fields.
+-- Rex 1.1 preview supports drops on blocks of executable plugins. Its Lua helper
+-- already dispatches the method but cannot declare that flavor field.
 -- Only the helper's initial descriptor needs adapting. The helper owns the
 -- server connection, terminal streams and all subsequent plugin messages.
 local uv = vim.uv
@@ -31,7 +31,6 @@ local function declare(line)
   for _, creator in ipairs(message.creators) do
     for _, flavor in ipairs(creator.flavors) do
       if flavor.name == "tree" then
-        flavor.drag = true
         flavor.drop = { "file", "directory" }
       elseif flavor.name == "view" then
         flavor.drop = { "file", "text/plain" }

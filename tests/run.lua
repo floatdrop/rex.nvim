@@ -32,7 +32,7 @@ local T = { root = nil }
 local dir = assert(uv.fs_mkdtemp("/tmp/rex.nvim-XXXXXX"))
 dir = assert(uv.fs_realpath(dir))
 local endpoint = "unix://" .. dir .. "/server.sock"
-T.dir, T.root = dir, dir .. "/project"
+T.dir, T.root, T.here, T.clients = dir, dir .. "/project", here, {}
 vim.fn.mkdir(T.root, "p")
 
 local function clean_env()
@@ -56,6 +56,45 @@ function T.cli(...)
   local ok, out = T.try(...)
   if not ok then error(table.concat({ ... }, " ") .. "\n" .. out, 2) end
   return out
+end
+
+--- Run a script as a client that stays attached to the session, like the app.
+local function attach(code)
+  local out = {}
+  local client = vim.system({ rex, "-S", endpoint, "--autostart=false", "do", "-s", T.sid, "--for", "30s", "-e", code },
+    { env = clean_env(), clear_env = true, stdout = function(_, data) out[#out + 1] = data end })
+  T.clients[#T.clients + 1] = client
+  return client, function() return table.concat(out) end
+end
+
+--- Close a pane the way the app does. Rex holds it for undo while the client
+--- that closed it stays attached. Returns the function that ends that.
+function T.close_undoable(id)
+  local client = attach(([[
+    assert(rex.call("block.close", { session_id = %q, block_id = %q, undoable_for_secs = 60 }))
+    rex.sleep(30)
+  ]]):format(T.sid, id))
+  T.wait("the pane to close", function() return not T.cli("block", "ls", "-s", T.sid, "--json"):find(id, 1, true) end)
+  return function() client:kill("sigterm") client:wait(5000) end
+end
+
+--- Show a pane in a stand-in for the app. Returns a function that lists the
+--- actions the app was asked to perform.
+function T.app(id)
+  local _, output = attach(([[
+    rex.on("client_perform_requested", function(_, event)
+      print("ASKED " .. rex.json.encode({ action = event.action, args = event.args }))
+      rex.call("client.reply", { call_id = event.call_id, result = true })
+    end)
+    assert(rex.call("session.own_block", { session_id = %q, block_ids = { %q } }))
+    print("READY")
+  ]]):format(T.sid, id))
+  T.wait("the app", function() return output():find("READY", 1, true) end)
+  return function()
+    local asked = {}
+    for line in output():gmatch("ASKED ([^\n]+)") do asked[#asked + 1] = vim.json.decode(line) end
+    return asked
+  end
 end
 
 function T.json(...) return vim.json.decode(T.cli(...)) end
@@ -91,6 +130,17 @@ function T.start()
     if data then T.log = (T.log or "") .. data end
   end })
   T.wait("rex.nvim", function() return T.cli("block", "types"):find("rex.nvim.tree", 1, true) end, 10000)
+end
+
+--- Open a tab with a shell. The private server does not set REX_SERVER in its
+--- panes, and without it "rex" in there would talk to your own server.
+function T.shell(cwd, ...)
+  local known = T.blocks("terminal.shell")
+  T.cli("api", "call", "-s", T.sid, "session.new_window", vim.json.encode({ session_id = T.sid, layout = { block = {
+    flavor = "com.superlogical.terminal.shell",
+    options = { command = { "/usr/bin/env", "REX_SERVER=" .. endpoint, ... }, cwd = cwd },
+  } } }))
+  return T.new_block("terminal.shell", known, 100, 20)
 end
 
 function T.stop()
@@ -196,6 +246,7 @@ if not ok and T.sid then
   end
   err = err .. "\nfocused " .. tostring(select(2, pcall(T.focused)))
 end
+for _, client in ipairs(T.clients) do client:kill("sigterm") end
 if T.server then pcall(T.stop) end
 -- The editors are detached on purpose, so stopping the server leaves them.
 vim.system({ "pkill", "-f", dir .. "/state/rex.nvim/" }):wait(2000)

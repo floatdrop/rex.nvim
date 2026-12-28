@@ -65,6 +65,7 @@ local function theme()
     fg = fg, bg = bg,
     status = hl("StatusLine", "bg") or hl("CursorLine", "bg") or bg,
     selected = hl("Visual", "bg") or hl("CursorLine", "bg"),
+    target = hl("CursorLine", "bg") or hl("Visual", "bg"),
     directory = hl("Directory", "fg") or fg, dim = hl("Comment", "fg") or fg,
     accent = hl("Function", "fg") or fg, insert = hl("String", "fg") or fg,
     visual = hl("Statement", "fg") or fg, error = hl("DiagnosticError", "fg") or fg,

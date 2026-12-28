@@ -39,6 +39,50 @@ local function project(path)
   return path
 end
 
+-- The absolute path of a file or folder. The last part need not exist yet.
+local function resolve(ctx, path)
+  if path:sub(1, 1) ~= "/" then path = (pane_directory(ctx) or rex.fs.home_dir()) .. "/" .. path end
+  local real = rex.fs.realpath(path)
+  if real then return real end
+  local folder, name = path:match("^(.*)/([^/]+)$")
+  folder = folder and rex.fs.realpath(folder == "" and "/" or folder)
+  if not folder then error("No such folder: " .. path, 0) end
+  return (folder == "/" and "" or folder) .. "/" .. name
+end
+
+-- An app stays on its tab when something else changes the active one, such as
+-- "rex do" in a shell or this plugin. Ask the app that shows the calling pane.
+local function switch_app(ctx, view)
+  local app, window
+  local result = rex.call("session.list_blocks", { session_id = ctx.session_id })
+  for _, block in ipairs(result and result.blocks or {}) do
+    if block.block_id == ctx.block_id then app = block.owner end
+    if block.block_id == view then window = block.window_id end
+  end
+  if not app or not window then return end
+  local args = { session_id = ctx.session_id, window_id = window }
+  -- The app that runs this action cannot answer before the action ends.
+  if app == ctx.client_id then return rex.client.queue("session.select", args) end
+  local ok, err = rex.client.perform {
+    client_id = app, action = "session.select", args = args, session_id = ctx.session_id, timeout_ms = 2000,
+  }
+  if not ok then rex.log("warn", "rex.nvim: the app did not switch to the project: " .. tostring(err)) end
+end
+
+-- Go to the tab that already shows the project in this session, if there is one.
+local function reopen(ctx, root, file)
+  local result = rex.call("session.list_blocks", { session_id = ctx.session_id })
+  for _, block in ipairs(result and result.blocks or {}) do
+    if block.flavor == "dev.floatdrop.rex.nvim.view" then
+      local shown = rex.call("block.method", {
+        session_id = ctx.session_id, block_id = block.block_id, method = "open", args = { root = root, path = file },
+      })
+      shown = shown and (shown.result or shown)
+      if type(shown) == "table" and shown.view then return shown end
+    end
+  end
+end
+
 -- Shortcuts of the Rex app that an editor needs, with what they do elsewhere.
 local shared_keys = {
   ["cmd+p"] = { action = "pane.go_to", code = "key_p", char = "p" },
@@ -85,11 +129,20 @@ return function(options)
   rex.action {
     name = "open_project",
     title = "Open Project in rex.nvim",
-    description = "Open a tab with the project tree and editor. Reconnects if the project is still running.",
+    description = "Open a tab with the project tree and editor, or go to it if the project is open. "
+      .. "path is a file to show, or a folder in the project.",
     category = "rex.nvim", keywords = "neovim editor ide",
-    args = { root = "string?", clean = "boolean?" },
+    args = { root = "string?", path = "string?", clean = "boolean?" },
     run = function(ctx, args)
-      local path = args.root
+      local path, file = args.root, nil
+      if args.path then
+        local target = resolve(ctx, args.path)
+        local found = rex.fs.stat(target)
+        if not found or found.kind ~= "directory" then
+          file, target = target, target:match("^(.+)/[^/]+$") or "/"
+        end
+        path = path or project(target)
+      end
       if not path then
         path = pane_directory(ctx)
         path = path and project(path) or rex.fs.home_dir()
@@ -97,6 +150,12 @@ return function(options)
       local root = rex.fs.realpath(path)
       local info = root and rex.fs.stat(root)
       if not info or info.kind ~= "directory" then error("Not a directory: " .. path, 0) end
+
+      local shown = reopen(ctx, root, file)
+      if shown then
+        switch_app(ctx, shown.view)
+        return shown
+      end
 
       local flavor = "dev.floatdrop.rex.nvim."
       local editor, err = rex.session.new_block {
@@ -112,13 +171,14 @@ return function(options)
             flavor = flavor .. "tree",
             options = { root = root, session_id = ctx.session_id, editor_id = editor.block_id },
           },
-          rex.layout.block { flavor = flavor .. "view", options = { editor_id = editor.block_id } }),
+          rex.layout.block { flavor = flavor .. "view", options = { editor_id = editor.block_id, path = file } }),
       }
       if not window then
         rex.call("block.close", { session_id = ctx.session_id, block_id = editor.block_id })
         error(err, 0)
       end
       rex.session.focus_block { block_id = window.block_ids[2] }
+      switch_app(ctx, window.block_ids[2])
       return { window_id = window.window_id, tree = window.block_ids[1], view = window.block_ids[2], editor = editor.block_id }
     end,
   }

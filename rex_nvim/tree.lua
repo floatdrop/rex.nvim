@@ -263,54 +263,38 @@ return function(plugin)
   local function drop(self, items, at, elsewhere)
     local tree = self.cache
     local folder = folder_of(self, node_at(tree, at))
-    local dragged = tree.dragged
     note(tree, "drop " .. #items .. (at and "" or " without a position"))
-    tree.pressed, tree.dragged, tree.error = nil, nil, nil
+    tree.pressed, tree.error = nil, nil
     local paths = {}
     for _, item in ipairs(items) do
-      if item.path and item.path == dragged then
-        if parent(dragged) ~= folder then
-          files(self, { op = "move", from = dragged, to = folder .. "/" .. name_of(dragged) })
-        end
-      elseif item.path then
-        paths[#paths + 1] = item.path
-      end
+      if item.path then paths[#paths + 1] = item.path end
     end
     if #paths > 0 then files(self, { op = "copy", paths = paths, folder = folder }) end
     if elsewhere then tree.error = "From another computer: press u, drop there" end
     self:redraw()
   end
 
-  -- Rex may offer a drag to other panes and apps only. A drag that ends in the
-  -- tree it began in arrives as mouse events instead, unless Rex took it over.
+  -- Moving files by dragging uses mouse events. The tree cannot offer Rex's own
+  -- drags: they need a data ref, which a Lua block has no way to serve, and Rex
+  -- would then keep the mouse without ever reporting the drop.
   local function carry(self, event)
     local tree = self.cache
-    local inside_tree = event.x >= 1 and event.x <= (tree.width or 0) and event.y >= 1 and event.y <= tree.height
+    -- A pointer outside the pane can be reported at its edge, so that cancels.
+    local inside_tree = event.x > 1 and event.x < (tree.width or 0) and event.y >= 1 and event.y <= tree.height
     local target = inside_tree and folder_of(self, tree.rows[tree.first + event.y - 1])
     if target and (target == parent(tree.carried) or inside(target, tree.carried)) then target = nil end
     if event.kind == "move" then
-      tree.target = target
+      tree.target, tree.pointer = target, inside_tree and { x = event.x, y = event.y } or nil
     else
       if target then files(self, { op = "move", from = tree.carried, to = target .. "/" .. name_of(tree.carried) }) end
       tree.carried, tree.target = nil, nil
     end
   end
 
-  local function drag(self, args)
-    local tree = self.cache
-    local node = node_at(tree, args.at)
-    if not node then return {} end
-    tree.pressed, tree.carried, tree.target, tree.dragged = nil, nil, nil, node.path
-    note(tree, "drag")
-    return { items = { {
-      kind = node.directory and "directory" or "file", name = node.name, path = node.path,
-    } } }
-  end
-
   local function prompt_key(self, event)
     local tree = self.cache
     local input = tree.prompt
-    if event.key == "escape" then
+    if event.key == "esc" then
       tree.prompt = nil
     elseif input.confirm then
       tree.prompt = nil
@@ -343,14 +327,11 @@ return function(plugin)
     end,
     close = function(self)
       local editor = self.cache.editor
-      editor.tree = nil
+      -- Another tree may have taken its place already.
+      if editor.tree == self then editor.tree = nil end
       plugin.release(editor)
     end,
     methods = {
-      drag = {
-        args = { type = "object", properties = { at = { type = "object" } } },
-        run = drag,
-      },
       drop = plugin.drop_method(drop),
       state = {
         description = "Visible files with their git status, the selected path, and the last message.",
@@ -377,32 +358,29 @@ return function(plugin)
         if event.kind == "wheel" then return move_row(self, (event.dy or 0) * 3) end
         if event.button ~= "left" then return end
         local row = tree.first + event.y - 1
-        note(tree, event.kind .. " " .. event.y)
+        note(tree, event.kind .. " " .. event.x .. "," .. event.y)
         if event.kind == "press" then
-          tree.pressed, tree.carried, tree.target, tree.dragged = nil, nil, nil, nil
+          tree.pressed, tree.carried, tree.target = nil, nil, nil
           if event.y <= tree.height and tree.rows[row] then
-            tree.row, tree.pressed, tree.prompt, tree.help = row, row, nil, nil
+            tree.row, tree.pressed, tree.prompt, tree.help = row, tree.rows[row].path, nil, nil
           end
         elseif tree.carried then
           carry(self, event)
-        elseif event.kind == "release" then
-          local pressed = tree.pressed
-          tree.pressed = nil
-          if pressed == row then activate(self) end
-        elseif event.kind == "move" and tree.pressed and tree.pressed ~= row then
-          local node = tree.rows[tree.pressed]
-          tree.pressed = nil
-          if node and not tree.dragged then
-            tree.carried, tree.error = node.path, nil
-            carry(self, event)
+        elseif tree.pressed and tree.rows[row] and tree.rows[row].path == tree.pressed then
+          if event.kind == "release" then
+            tree.pressed = nil
+            activate(self)
           end
+        elseif tree.pressed then
+          tree.carried, tree.pressed, tree.error = tree.pressed, nil, nil
+          carry(self, event)
         end
       end,
     },
     key = function(self, event)
       local tree = self.cache
       if tree.prompt then return prompt_key(self, event) end
-      if tree.carried and event.key == "escape" then
+      if tree.carried and event.key == "esc" then
         tree.carried, tree.target = nil, nil
         return
       end
@@ -418,21 +396,34 @@ return function(plugin)
       tree.first = math.max(1, math.min(tree.first, tree.row, #tree.rows - tree.height + 1), tree.row - tree.height + 1)
       for line = 1, tree.height do
         local node = tree.rows[tree.first + line - 1]
-        local text, style = "", theme.file
+        local text, style, used = "", theme.file, 0
         if tree.help then
           text = help[line] and " " .. help[line] or ""
         elseif node then
           local status = tree.git[node.path]
           local marker = node.directory and (tree.expanded[node.path] and "▾ " or "▸ ") or "  "
           text = " " .. ("  "):rep(node.depth) .. marker .. node.name:gsub("%c", "?")
+          used = rex.text.width(text)
           if marks[status] and not node.directory then
             text = rex.text.pad(rex.text.truncate(text, width - 3), width - 2) .. marks[status]
           end
-          style = (tree.target and node.path == tree.target or not tree.target and tree.first + line - 1 == tree.row) and theme.selected
+          -- While dragging, mark everything in the folder that would receive the
+          -- file. Its name alone can be far from the pointer, or out of view.
+          local selected
+          if tree.carried then selected = node.path == tree.carried
+          else selected = tree.first + line - 1 == tree.row end
+          style = selected and theme.selected
+            or tree.carried and tree.target and inside(node.path, tree.target) and theme.target
             or node.path == tree.editor.active_path and theme.active
             or status and theme[status] or node.directory and theme.directory or theme.file
         end
         frame:print(1, line, style(rex.text.pad(rex.text.truncate(text, width), width)))
+        if tree.carried and tree.pointer and tree.pointer.y == line then
+          -- Next to the pointer, but not over the name in that row.
+          local label = rex.text.truncate(" " .. name_of(tree.carried):gsub("%c", "?") .. " ", width)
+          local x = math.min(math.max(tree.pointer.x, used) + 2, width - rex.text.width(label) + 1)
+          frame:print(math.max(1, x), line, theme.selected(label))
+        end
       end
       local input = tree.prompt
       if input then

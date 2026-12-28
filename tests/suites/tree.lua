@@ -87,6 +87,10 @@ T.wait("a refusal", function() return message("Save renamed.txt first") end)
 T.key(view, "u")
 
 select_row("outside.txt")
+T.key(tree, "r")
+T.wait("the rename prompt", function() return T.screen(tree):find("rename:", 1, true) or T.screen(tree):find("outside.txt", 1, true) and not T.screen(tree):find("a add", 1, true) end)
+T.key(tree, "escape")
+T.wait("the prompt to close", function() return T.screen(tree):find("a add", 1, true) end)
 T.key(tree, "d")
 T.key(tree, "n")
 vim.wait(200)
@@ -111,32 +115,53 @@ end
 T.wait("the file to go", function() return not read("gone.txt") end)
 T.pass("without a trash, deleting asks once more and says so")
 
-local drag = T.call(tree, "drag", { at = { x = 3, y = row("renamed.txt") } })
-T.call(tree, "drop", { at = { x = 3, y = row("src") }, items = drag.items })
+-- Offering Rex's own drags would take the mouse away from the tree.
+for _, block in ipairs(T.json("block", "ls", "-s", T.sid, "--json").blocks) do
+  assert(block.block_id ~= tree or not block.drag, "The tree does not offer drags to Rex")
+end
+local function mouse(action, y, x)
+  T.cli("api", "call", "-s", T.sid, "block.event", vim.json.encode({
+    block_id = tree, event = { type = "mouse", payload = { action = action, button = "left", x = x or 3, y = y } } }))
+end
+mouse("press", row("renamed.txt"))
+mouse("motion", row("src"))
+T.wait("the target", function() return T.screen(tree):find("move to src", 1, true) end)
+-- The background of each row, and whether the dragged name is next to the pointer.
+local function look()
+  local rows = {}
+  for line in T.call(tree, "format", { format = "vt" }).content:gmatch("[^\r\n]+") do
+    rows[#rows + 1] = { color = line:match("\27%[48;[%d;]+m"), label = line:find(" renamed.txt \27", 1, true) ~= nil }
+  end
+  return rows
+end
+mouse("motion", row("src/one.txt"))
+T.wait("the name next to the pointer", function() return look()[row("src/one.txt") + 1].label end)
+local rows = look()
+local marked = rows[row("src") + 1].color
+T.equal(rows[row("src/one.txt") + 1].color, marked, "The color of a file in the target folder")
+assert(rows[row("new") + 1].color ~= marked, "Only the target folder is marked")
+mouse("release", row("src"))
 T.wait("the dragged file to move", function() return read("src/renamed.txt") and not read("renamed.txt") end)
 T.wait("its buffer to follow", function() return T.state(view).path == T.root .. "/src/renamed.txt" end)
 
--- Rex may leave a drag that stays in the tree to the mouse events.
-local function mouse(action, y)
-  T.cli("api", "call", "-s", T.sid, "block.event", vim.json.encode({
-    block_id = tree, event = { type = "mouse", payload = { action = action, button = "left", x = 3, y = y } } }))
-end
-local open_file = T.state(view).path
-T.write(T.root .. "/carry.txt", { "carried" })
-mouse("press", row("carry.txt"))
+T.write(T.root .. "/stay.txt", { "stay" })
+mouse("press", row("stay.txt"))
 mouse("motion", row("src"))
-T.wait("the target", function() return T.screen(tree):find("move to src", 1, true) end)
-mouse("release", row("src"))
-T.wait("the move", function() return read("src/carry.txt") and not read("carry.txt") end)
-T.equal(T.state(view).path, open_file, "A drag is not a click")
-T.wait("the moved file", function() return find("src/carry.txt") end)
-mouse("press", row("src/carry.txt"))
-mouse("motion", 30)
 T.key(tree, "escape")
-mouse("release", 30)
-vim.wait(200)
-assert(read("src/carry.txt"), "Escape cancels a drag")
-T.pass("the mouse alone can move files too")
+mouse("release", row("src"))
+mouse("press", row("stay.txt"))
+mouse("motion", row("src"))
+mouse("release", row("src"), 0)
+vim.wait(300)
+assert(read("stay.txt"), "Escape and leaving the tree cancel a drag")
+
+mouse("press", row("stay.txt"))
+T.write(T.root .. "/aaa.txt", { "new first row" })
+row("aaa.txt")
+mouse("release", row("src"))
+T.wait("the pressed file to move, not the one now in its row", function() return read("src/stay.txt") and read("aaa.txt") end)
+T.equal(T.state(view).path, T.root .. "/src/renamed.txt", "A drag is not a click")
+T.pass("dragging inside the tree moves files, and can be cancelled")
 
 local incoming = T.dir .. "/incoming"
 T.write(incoming .. "/folder/inner.txt", { "from Finder" })
@@ -155,10 +180,24 @@ T.write(incoming .. "/folder/inner.txt", { "do not replace" })
 T.call(tree, "drop", { at = { x = 3, y = row("src") }, items = { { kind = "directory", path = incoming .. "/folder" } } })
 T.wait("a conflict", function() return message("Exists: folder") end)
 T.equal(read("src/folder/inner.txt"), "from Finder", "Existing files are kept")
-T.pass("dragging inside the tree moves, dropping from outside copies files and folders")
+T.pass("dropping from outside copies files and folders")
 
 T.call(tree, "drop", { items = { { kind = "file", name = "laptop.txt", size = 3 } } })
 T.wait("an explanation", function() return message("another computer") end)
 T.key(tree, "u")
 T.wait("Rex's file browser", function() return #T.blocks("fs.browser") == 1 end)
 T.pass("a file from another computer is explained and handed to Rex's file browser")
+
+local release = T.close_undoable(tree)
+T.ex(view, "RexTree")
+tree = T.new_block("nvim.tree", { tree }, 40, 16)
+T.wait("the new tree to have focus", function() return T.focused() == tree end)
+release()
+T.write(T.root .. "/later.txt", { "later" })
+row("later.txt")
+T.ex(view, "edit src/one.txt")
+T.wait("the new tree to follow the editor", function() return T.state(tree).selected == T.root .. "/src/one.txt" end)
+T.ex(view, "RexTree")
+T.wait("focus on the same tree", function() return T.focused() == tree end)
+T.equal(#T.blocks("nvim.tree"), 1, "Number of trees")
+T.pass("a tree closed in the app can be opened again at once")

@@ -257,6 +257,10 @@ function events.state(id, state)
   if state.active and focused ~= id then
     focused = id
     fit(view)
+  elseif not state.active and focused == id then
+    -- Another tab or session shows the same Neovim and has the focus now. The
+    -- next key here must take it back first, or it would go to that file.
+    focused = nil
   end
   changed()
 end

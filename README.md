@@ -46,7 +46,17 @@ rex do open_project
 rex do open_project root=/path/to/project
 ```
 
-Without `root`, it opens the git repository that the focused pane is in. The first start downloads the plugins, which takes a few seconds. Add `clean=true` for a bare Neovim without the bundled configuration.
+Without `root`, it opens the git repository that the focused pane is in. `path=FILE` opens a file in its project. If this session already has a tab for the project, it goes there.
+
+To type `nvim` instead, add this to `~/.zshrc` or `~/.bashrc`:
+
+```sh
+. ~/.config/rex/rex_nvim/nvim.sh
+```
+
+In a Rex terminal, `nvim`, `nvim FILE` and `nvim FOLDER` then open the project in rex.nvim. With options or several files, in a pipe, or outside Rex you get plain Neovim, and so do programs that start it themselves, such as `git commit`.
+
+The first start downloads the plugins, which takes a few seconds. Add `clean=true` for a bare Neovim without the bundled configuration.
 
 **Closing the tab does not quit Neovim.** Use `:qa` when you are done with a project.
 
@@ -103,6 +113,7 @@ Language servers start when their program is installed. `:Mason` installs more. 
 ## Limits
 
 - **Files from another computer cannot be dropped on these panes.** Rex does not pass their content to plugins like this one. Press `u` in the tree to open Rex's own file browser, and drop them there.
+- **Files cannot be dragged out of the tree** into other panes or apps, only within it. Rex needs a file handle for that, which a plugin like this one cannot give. Press `y` to copy the path instead.
 - **The cursor in insert mode is a tinted cell,** not a thin line, because plugins cannot use the terminal cursor.
 - **Neovim has one active window and one mode.** Two people cannot type in two panes at once.
 - **On Linux, a service manager may stop Neovim together with Rex.** Swap files still protect unsaved text. This has not been tested.
@@ -119,7 +130,8 @@ Each suite starts a private Rex server with its own configuration and state, and
 | File | Runs in | Does |
 | --- | --- | --- |
 | `setup.lua` | Rex | Declares the plugin and the `open_project` action |
-| `host.lua` | plugin process | Runs Rex's plugin helper and declares drag and drop |
+| `nvim.sh` | your shell | Makes `nvim` run `open_project` in Rex terminals |
+| `host.lua` | plugin process | Runs Rex's plugin helper and declares what can be dropped |
 | `init.lua`, `tree.lua`, `layout.lua` | plugin process | The panes, the tree, and where new panes go |
 | `ui.lua`, `screen.lua` | one process per open project | Connects panes to Neovim and draws its windows |
 | `daemon.lua` | same | Finds the project's Neovim or starts it |

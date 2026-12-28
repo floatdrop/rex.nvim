@@ -49,6 +49,8 @@ local function set_theme(editor, theme)
   editor.theme = {
     file = style { fg = theme.fg, bg = theme.bg }, directory = style { fg = theme.directory, bg = theme.bg },
     selected = style { fg = theme.fg, bg = theme.selected, bold = true },
+    -- A Neovim started by an older version does not send this color.
+    target = style { fg = theme.fg, bg = theme.target or theme.selected },
     ignored = style { fg = theme.dim, bg = theme.bg }, added = style { fg = theme.added, bg = theme.bg },
     changed = style { fg = theme.changed, bg = theme.bg }, removed = style { fg = theme.removed, bg = theme.bg },
     error = style { fg = theme.error, bg = theme.bg }, status = style { fg = theme.dim, bg = theme.status },
@@ -233,6 +235,31 @@ rex.block_type {
       end
       layout.focus(self.cache.editor.session, self.id)
     end),
+    open = {
+      description = "Go to a pane that shows this project, and open the file at path in it if given. "
+        .. "Returns nothing if this is another project or no pane shows it.",
+      args = {
+        type = "object", required = { "root" },
+        properties = { root = { type = "string" }, path = { type = "string" } },
+      },
+      run = function(self, args)
+        local editor = self.cache.editor
+        if editor.root ~= args.root then return {} end
+        local panes = {}
+        for _, view in pairs(editor.views) do
+          local state = view.cache.frame and view.cache.frame.state or {}
+          if not state.layer then table.insert(panes, state.active and 1 or #panes + 1, view) end
+        end
+        for _, view in ipairs(panes) do
+          -- This fails for a pane that was closed and is only kept for undo.
+          if layout.focus(editor.session, view.id) then
+            if args.path then send(view, { path = args.path }) end
+            return { view = view.id, tree = editor.tree and editor.tree.id, editor = self.options.editor_id }
+          end
+        end
+        return {}
+      end,
+    },
     state = {
       description = "Neovim window, buffer and grid displayed by this Rex block.",
       run = function(self)
