@@ -45,6 +45,44 @@ T.key(tree, "v")
 T.new_block("nvim.view", { view })
 T.pass("enter opens in the active pane, v in a split")
 
+-- In one script, because separate commands can be too slow for a double click.
+local function click(path, times)
+  T.cli("do", "-s", T.sid, "-e", ([[
+    for _ = 1, %d do
+      for _, action in ipairs({ "press", "release" }) do
+        assert(rex.call("block.event", { session_id = %q, block_id = %q,
+          event = { type = "mouse", payload = { action = action, button = "left", x = 4, y = %d } } }))
+      end
+    end
+  ]]):format(times or 1, T.sid, tree, row(path)))
+end
+T.focus(view)
+T.ex(view, "edit notes.txt")
+T.wait("the tree to follow", function() return T.state(tree).selected == T.root .. "/notes.txt" end)
+for _ = 1, 2 do
+  click(".gitignore")
+  T.wait("the selection", function() return T.state(tree).selected == T.root .. "/.gitignore" end)
+  vim.wait(700)
+end
+T.equal(T.state(view).path, T.root .. "/notes.txt", "The open file after two slow clicks")
+T.equal(T.focused(), tree, "The focused pane after a click")
+T.shows(tree, "v s split")
+local known = T.blocks("nvim.view")
+T.key(tree, "v")
+local split = T.new_block("nvim.view", known)
+T.wait("the clicked file in a split", function() return T.state(split).path == T.root .. "/.gitignore" end)
+T.equal(T.state(view).path, T.root .. "/notes.txt", "The file beside it")
+T.shows(tree, "a add")
+T.ex(split, "close")
+T.wait("the split to close", function() return #T.blocks("nvim.view") == #known end)
+T.focus(view)
+click("src")
+row("src/one.txt")
+click("src/one.txt", 2)
+T.wait("a double click to open the file", function() return T.state(view).path == T.root .. "/src/one.txt" end)
+T.wait("the focus", function() return T.focused() == view end)
+T.pass("a click selects a file for the next key, a double click opens it")
+
 T.ex(view, "edit src/deep/two.txt")
 T.wait("the tree to follow", function() return T.state(tree).selected == T.root .. "/src/deep/two.txt" end)
 T.wait("the screen", function() return T.screen(tree):find("▾ deep%s+two.txt") end)

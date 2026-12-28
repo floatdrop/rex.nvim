@@ -2,9 +2,10 @@ local layout = require("rex_nvim.layout")
 local plain = rex.tui.style {}
 local default = setmetatable({ selected = rex.tui.style { reverse = true } }, { __index = function() return plain end })
 local marks = { added = "A", changed = "M", removed = "D", error = "!" }
-local hint = "a add  r rename  d delete  ?"
+local hint, clicked_hint = "a add  r rename  d delete  ?", "↵ open  v s split  t tab  ?"
+local double_click = 0.5 -- Seconds, as macOS has it by default
 local help = {
-  "↵ l   open", "h     collapse", "v s t open right, below, in a tab", "a     add (end with / for a folder)",
+  "↵ l   open, like a double click", "h     collapse", "v s t open right, below, in a tab", "a     add (end with / for a folder)",
   "r     rename or move", "d     delete", "y     copy path", "u     upload from another computer", "R     reload",
   "drag  move, or drop files to copy",
 }
@@ -171,8 +172,20 @@ return function(plugin)
       if not kind then toggle(self, node) end
       return
     end
+    tree.clicked = nil
     local _, err = open(self, node, kind)
     tree.error = err
+  end
+
+  -- One click only selects a file, and the tree keeps the focus, so that a key
+  -- can say where to open it. Rex does not report double clicks.
+  local function click(self, node)
+    local tree, now = self.cache, rex.time.monotonic()
+    self.state.selected = node.path
+    local last = tree.clicked
+    if node.directory or last and last.path == node.path and now - last.at < double_click then return activate(self) end
+    tree.clicked, tree.error = { path = node.path, at = now }, nil
+    layout.focus(self.options.session_id, self.id)
   end
 
   local function move_row(self, delta)
@@ -370,7 +383,7 @@ return function(plugin)
         elseif tree.pressed and tree.rows[row] and tree.rows[row].path == tree.pressed then
           if event.kind == "release" then
             tree.pressed = nil
-            activate(self)
+            click(self, tree.rows[row])
           end
         elseif tree.pressed then
           tree.carried, tree.pressed, tree.error = tree.pressed, nil, nil
@@ -440,7 +453,9 @@ return function(plugin)
       local failure = tree.error or tree.editor.error
       local moving = tree.carried and (tree.target
         and "move to " .. (tree.target == self.options.root and "the top folder" or name_of(tree.target)) or "drag to a folder")
-      local text = rex.text.truncate(" " .. (moving or failure or hint), width)
+      local node = tree.rows[tree.row]
+      local keys = tree.clicked and node and node.path == tree.clicked.path and clicked_hint or hint
+      local text = rex.text.truncate(" " .. (moving or failure or keys), width)
       frame:print(1, frame.height, (failure and theme.prompt or theme.status)(rex.text.pad(text, width)))
     end,
   }

@@ -65,7 +65,9 @@ In the tree:
 
 | Key | Action |
 | --- | --- |
-| `Enter`, `l`, click | Open in the active pane, or expand a folder |
+| Click | Select a file, or expand a folder |
+| Double click | Open the file in the active pane |
+| `Enter`, `l` | Open in the active pane, or expand a folder |
 | `v`, `s`, `t` | Open right, below, or in a tab |
 | `a`, `r`, `d` | Add (end with `/` for a folder), rename or move, delete |
 | `y`, `u`, `R`, `?` | Copy path, upload, reload, all keys |
