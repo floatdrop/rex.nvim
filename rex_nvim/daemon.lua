@@ -1,7 +1,7 @@
 -- One detached Neovim per project, and one for a review of it. They are not
 -- children of the plugin or the Rex server, so unsaved work, undo history and
--- language servers survive a restart of both. The kind is "bundled", "clean" (without the
--- bundled configuration) or "review".
+-- language servers survive a restart of both. The kind is "project", "clean" (without a
+-- configuration) or "review".
 local uv = vim.uv
 local dir = vim.fs.dirname(vim.fs.abspath(debug.getinfo(1, "S").source:sub(2)))
 local daemon = {}
@@ -11,7 +11,8 @@ local function base_path(root, kind)
   if not state or state == "" then state = uv.os_homedir() .. "/.local/state" end
   state = state .. "/rex.nvim"
   vim.fn.mkdir(state, "p", tonumber("700", 8))
-  return state .. "/" .. vim.fn.sha256(root .. (kind ~= "bundled" and "\n" .. kind or "")):sub(1, 16)
+  local extra = (kind == "clean" or kind == "review") and "\n" .. kind or ""
+  return state .. "/" .. vim.fn.sha256(root .. extra):sub(1, 16)
 end
 
 function daemon.socket(root, kind) return base_path(root, kind) .. ".sock" end
@@ -24,13 +25,21 @@ local function try(path)
   pipe:close()
 end
 
-local function environment(review)
+-- The name of a person's own configuration, if they use that. A review needs
+-- plugins in versions that work together, so it uses the bundled one.
+local function own(kind)
+  local name = vim.env.REX_NVIM_CONFIG
+  return kind == "project" and name ~= "" and name or nil
+end
+
+local function environment(kind, review)
   local env = vim.fn.environ()
   -- Set by the nvim -l that runs this file, or private to the plugin.
   for _, name in ipairs({ "NVIM", "VIM", "VIMRUNTIME", "MYVIMRC", "NVIM_LOG_FILE", "REX_PLUGIN_PIPES" }) do
     env[name] = nil
   end
-  env.NVIM_APPNAME = "rex.nvim"
+  env.NVIM_APPNAME = own(kind) or "rex.nvim"
+  env.REX_NVIM_CONFIG = own(kind)
   env.REX_NVIM_CLIENT = dir .. "/client.lua"
   env.REX_NVIM_REVIEW = review
   local list = {}
@@ -47,11 +56,15 @@ local function spawn(root, kind, review, sock, log)
     "--headless", "--listen", sock, "--cmd", "let g:rex_nvim = v:true",
     "--cmd", (load_client:gsub("%s*\n%s*", " ")),
   }
-  vim.list_extend(args, kind == "clean" and { "--clean" } or { "-u", dir .. "/config/init.lua" })
+  if kind == "clean" then
+    table.insert(args, "--clean")
+  elseif not own(kind) then
+    vim.list_extend(args, { "-u", dir .. "/config/init.lua" })
+  end
   local out = assert(uv.fs_open(log, "w", tonumber("600", 8)))
   local state = {}
   local handle, err = uv.spawn(vim.v.progpath, {
-    args = args, cwd = root, env = environment(review), detached = true, stdio = { nil, out, out },
+    args = args, cwd = root, env = environment(kind, review), detached = true, stdio = { nil, out, out },
   }, function(code) state.exited = code end)
   uv.fs_close(out)
   if handle then handle:unref() else state.exited = err end

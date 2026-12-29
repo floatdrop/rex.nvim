@@ -40,27 +40,7 @@ if rex.reviewing then
   end
 end
 
--- The first start downloads them, which takes a while. Show in the pane what
--- is still missing.
-local downloading, downloaded = {}, 0
-vim.api.nvim_create_autocmd({ "PackChangedPre", "PackChanged" }, { callback = function(ev)
-  if ev.data.kind ~= "install" or vim.v.vim_did_enter == 1 then return end
-  local finished = ev.event == "PackChanged"
-  downloading[ev.data.spec.name] = not finished or nil
-  if finished then downloaded = downloaded + 1 end
-  local names = vim.tbl_keys(downloading)
-  if #names == 0 then return rex.progress("Starting Neovim…") end
-  table.sort(names)
-  rex.progress(("Downloading plugins, %d done. Waiting for:\n  %s"):format(downloaded, table.concat(names, "\n  ")))
-end })
-
--- Git waits forever for a server that stops answering, and for a password
--- that nobody can type here.
-local git = { GIT_TERMINAL_PROMPT = "0", GIT_HTTP_LOW_SPEED_LIMIT = "1000", GIT_HTTP_LOW_SPEED_TIME = "30" }
-local before = {}
-for name, value in pairs(git) do before[name], vim.env[name] = vim.env[name], value end
-local complete, failure = pcall(vim.pack.add, plugins, { confirm = false })
-for name in pairs(git) do vim.env[name] = before[name] end
+local complete, failure = pcall(vim.pack.add, plugins)
 if not complete then
   rex.notice("rex.nvim could not download its plugins.\n\n"
     .. (failure:match("fatal: ([^\n]+)") or failure:match("No `git` executable") or failure)
@@ -81,27 +61,17 @@ end
 -- start that includes the one for tree-sitter parsers.
 vim.o.runtimepath = vim.o.runtimepath
 
--- The colors of Rex's own theme, from colors/rex.lua. Every other color scheme
--- brings its own, which needs termguicolors.
-vim.opt.runtimepath:append(vim.fs.dirname(vim.env.REX_NVIM_CLIENT) .. "/config")
-vim.api.nvim_create_autocmd("ColorSchemePre", { callback = function() vim.o.termguicolors = true end })
 vim.cmd.colorscheme("rex")
 
 require("mini.icons").setup()
 require("mini.icons").mock_nvim_web_devicons()
 require("neo-tree").setup({
   filesystem = { hijack_netrw_behavior = "disabled", use_libuv_file_watcher = true, bind_to_cwd = false },
-  window = { mappings = {
-    ["<space>"] = "none", -- Space is the leader, including in the tree.
-    ["q"] = function() vim.cmd.close() end, -- close the pane, not just its buffer
-  } },
-  event_handlers = { { event = "file_open_requested", handler = rex.tree_open } },
+  window = { mappings = { ["<space>"] = "none" } }, -- Space is the leader, including in the tree
 })
 
 require("aerial").setup({
-  attach_mode = "global", layout = { resize_to_content = false },
-  ignore = { wintypes = false }, -- a pane counts as a floating window
-  keymaps = { ["q"] = function() vim.cmd.close() end, ["<leader>q"] = "<nop>" },
+  keymaps = { ["<leader>q"] = "<nop>" },
   post_jump_cmd = "normal! ^zvzz",
   -- Anywhere on the line of a symbol is at the symbol, not only from its name on.
   post_parse_symbol = function(_, item)
@@ -109,25 +79,6 @@ require("aerial").setup({
     return true
   end,
 })
-
--- Each fills the current window, which is a new pane. previous is the one before it.
-rex.sidebars = {
-  tree = function()
-    require("neo-tree.command").execute({ source = "filesystem", position = "current", dir = vim.uv.cwd() })
-  end,
-  outline = function(win, previous) require("aerial").open_in_win(win, previous) end,
-}
-
--- Neo-tree's follow_current_file only follows side splits, not position=current.
--- Target this exact window: other Rex tabs can have their own trees.
-function rex.reveal_file(win, path)
-  local manager = require("neo-tree.sources.manager")
-  local state = manager.get_state_for_window(win)
-  if not state or state.name ~= "filesystem" or not state.path or not vim.fs.relpath(state.path, path) then return end
-  if not require("neo-tree.ui.renderer").focus_node(state, path, true) and vim.uv.fs_stat(path) then
-    manager.navigate(state, state.path, path)
-  end
-end
 
 require("mini.ai").setup()
 require("mini.pairs").setup()
@@ -144,24 +95,8 @@ require("which-key").setup({ preset = "helix", spec = {
 require("mason").setup()
 require("snacks").setup({
   notifier = { enabled = true }, input = { enabled = true }, bigfile = { enabled = true },
-  picker = {
-    enabled = true, ui_select = true,
-    -- Pickers get a floating Rex pane of their own, so they can fill it.
-    layout = { preset = "default", fullscreen = true },
-    win = { list = { on_close = function(win)
-      if win.augroup then pcall(vim.api.nvim_clear_autocmds, { group = win.augroup, event = "VimResized" }) end
-    end } },
-  },
+  picker = { enabled = true, ui_select = true, layout = { preset = "default" } },
 })
-
--- Closing a picker's pane gives another pane the focus, and with it another
--- screen size. Snacks then lays out a picker that is already gone, and fails to
--- measure its list, which on_close above prevents.
-local Picker = require("snacks.picker.core.picker")
-local set_layout = Picker.set_layout
-function Picker:set_layout(...)
-  if not self.closed then return set_layout(self, ...) end
-end
 
 -- Languages -------------------------------------------------------------------
 
@@ -271,10 +206,7 @@ local function project(keys, action, description)
 end
 
 local function pick(source, options_for)
-  return function()
-    local settings = options_for and options_for() or {}
-    rex.layer(function() Snacks.picker.pick(source, settings) end, "\u{f002} " .. Snacks.picker.util.title(source))
-  end
+  return function() Snacks.picker.pick(source, options_for and options_for() or {}) end
 end
 
 project({ "<leader><space>", "<leader>ff", "<D-p>" }, pick("files"), "Find file")
@@ -291,7 +223,7 @@ map("<leader>su", pick("undo"), "Undo history")
 project("<leader>sR", pick("resume"), "Resume last search")
 map("<leader>sw", function()
   local word = vim.fn.expand("<cword>")
-  rex.layer(function() Snacks.picker.grep_word({ search = word }) end, "\u{f002} " .. word)
+  Snacks.picker.grep_word({ search = word, title = word })
 end, "Search word")
 project({ "<D-S-p>", "<leader>:" }, pick("commands"), "Commands")
 
@@ -326,16 +258,11 @@ map({ "<S-l>", "]b" }, "<cmd>bnext<cr>", "Next buffer")
 map({ "<S-h>", "[b" }, "<cmd>bprevious<cr>", "Previous buffer")
 map("<leader>bd", function() Snacks.bufdelete() end, "Close buffer")
 map("<esc>", "<cmd>nohlsearch<cr><esc>", "Clear search")
-map("<D-s>", "<cmd>write<cr>", "Save", { "n", "i", "x" })
-map("<D-z>", "<cmd>undo<cr>", "Undo", { "n", "i" })
-map("<D-S-z>", "<cmd>redo<cr>", "Redo", { "n", "i" })
-vim.keymap.set("n", "<D-/>", "gcc", { remap = true, desc = "Comment line" })
-vim.keymap.set("x", "<D-/>", "gc", { remap = true, desc = "Comment selection" })
 map("q:", "<nop>", "")
 
--- Panes. Moving goes through Rex, so it also reaches the tree and terminals.
+-- Panes
 for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
-  map({ "<C-" .. key .. ">", "<C-w>" .. key }, function() rex.navigate(direction) end, "Pane " .. direction)
+  map("<C-" .. key .. ">", function() rex.navigate(direction) end, "Pane " .. direction)
 end
 project({ "<leader>e", "<leader>fe" }, rex.tree, "Project tree")
 map({ "<leader>wv", "<leader>|" }, function() rex.open("right") end, "Split right")

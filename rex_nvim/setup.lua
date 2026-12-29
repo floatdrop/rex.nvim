@@ -252,7 +252,10 @@ end
 
 return function(options)
   options = options or {}
-  if options.keys ~= false then share_keys() end
+  -- A configuration of your own has no use for these keys, but Rex has.
+  local keys = options.keys
+  if keys == nil then keys = not options.config end
+  if keys then share_keys() end
   local nvim = options.nvim or find_nvim()
   -- Rex has no public way yet to run a block plugin that is written in Lua. Its
   -- address is only known to the process that it starts, hence the shell.
@@ -262,7 +265,7 @@ return function(options)
       "/bin/sh", "-c", 'exec "$REX_NVIM_REX" __internal lua-plugin --root "$1" --file "$2" --endpoint "$REX_SERVER"',
       "rex.nvim", dir:match("^(.*)/"), dir .. "/init.lua", version(),
     },
-    env = { REX_NVIM_BINARY = nvim, REX_NVIM_REX = options.rex or find_rex() },
+    env = { REX_NVIM_BINARY = nvim, REX_NVIM_REX = options.rex or find_rex(), REX_NVIM_CONFIG = options.config or "" },
   }
 
   local flavor = "dev.floatdrop.rex.nvim."
@@ -329,17 +332,19 @@ return function(options)
       return shown
     end
 
+    -- People who want the tree at once in their own configuration can open it there.
+    local tree = not args.clean and not options.config
     local options = { root = root, clean = args.clean == true, shell = args.same_tab and shell_pane(ctx) or nil }
     local tab = launch(ctx, options, root:match("[^/]+$") or "/", function(editor)
       local view = rex.layout.block { flavor = flavor .. "view", options = { editor_id = editor, path = file } }
-      if options.clean then return view end
+      if not tree then return view end
       return rex.layout.horizontal(0.2, rex.layout.block {
         flavor = flavor .. "tree", options = { root = root, session_id = ctx.session_id, editor_id = editor },
       }, view)
     end)
     return {
       window_id = tab.window_id, shell = options.shell and options.shell.block_id, editor = tab.editor,
-      root = root, tree = not options.clean and tab.block_ids[1] or nil, view = tab.block_ids[#tab.block_ids],
+      root = root, tree = tree and tab.block_ids[1] or nil, view = tab.block_ids[#tab.block_ids],
     }
   end
 

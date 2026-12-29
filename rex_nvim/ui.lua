@@ -16,7 +16,7 @@ if not editor then
   os.exit(1)
 end
 
-local exit_code, ready, focused, busy, detached, channel
+local exit_code, ready, focused, busy, detached, channel, unanswered, drawn
 local views, pending, replies = {}, {}, {}
 local request_id = 0
 
@@ -41,7 +41,7 @@ local function render()
       local data = vim.json.encode(frame)
       if data ~= view.last then
         output:write(data .. "\n")
-        view.last = data
+        view.last, drawn = data, true
       end
     end
   end
@@ -237,6 +237,7 @@ function events.ready()
   -- as plugin downloads, would wait for someone to press Enter.
   notify("nvim_ui_attach", 80, 24, { ext_multigrid = true, ext_tabline = true, rgb = true })
   drain()
+  if unanswered then request("nvim_exec_lua", { "require('rex_nvim').unanswered()", {} }) end
 end
 
 function events.state(id, state)
@@ -316,6 +317,23 @@ request("nvim_get_api_info", {}, function(_, info)
   end
   connect()
 end)
+
+-- A configuration can ask something while it starts, or print so much that Neovim
+-- waits for Enter. Nobody sees that before the first pane is drawn, and Neovim
+-- would wait forever, so go on without an answer.
+local function dismiss()
+  if drawn or exit_code then return end
+  request("nvim_get_mode", {}, function(_, state)
+    local mode = type(state) == "table" and state.mode or ""
+    local question = mode == "c" and not ready
+    if not drawn and (question or mode:match("^r")) then
+      unanswered = unanswered or question
+      notify("nvim_input", "<Esc>")
+    end
+    vim.defer_fn(dismiss, 300)
+  end)
+end
+vim.defer_fn(dismiss, 300)
 
 local partial = ""
 input:read_start(vim.schedule_wrap(function(err, bytes)

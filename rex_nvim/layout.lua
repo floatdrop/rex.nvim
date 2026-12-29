@@ -99,7 +99,7 @@ local function block_for(editor_id, request)
     options = {
       editor_id = editor_id, path = request.path, cursor = request.cursor, pid = request.pid,
       buffer = request.buffer, window = request.window, token = request.token, title = request.title,
-      shortcut = request.shortcut,
+      shortcut = request.shortcut, stay = request.stay,
     },
   }
 end
@@ -117,7 +117,7 @@ function layout.open(session, editor_id, anchor, request)
     })
   end
   return create(session, "session.new_split", {
-    anchor_id = anchor, layout = block, focus = true, side = request.before and "before" or "after",
+    anchor_id = anchor, layout = block, focus = not request.stay, side = request.before and "before" or "after",
     direction = request.kind == "below" and "vertical" or "horizontal", ratio = request.ratio or 0.5,
   })
 end
@@ -133,11 +133,11 @@ end
 -- Tree clicks and sidebar shortcuts use an editor in this tab, never a picker
 -- or a pane that Rex is holding for undo. Prefer the active split.
 function layout.target(sidebar)
-  local tab, err = tabs(sidebar.options.session_id)
+  local tab, err = tabs(sidebar.cache.editor.session)
   local here, target = tab[sidebar.id]
   if not here then return nil, err end
   for id, view in pairs(sidebar.cache.editor.views) do
-    if tab[id] == here and not view.options.token then
+    if tab[id] == here and view ~= sidebar and not view.options.token then
       if id == sidebar.cache.editor.active then return view end
       target = target or view
     end

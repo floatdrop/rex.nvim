@@ -128,6 +128,45 @@ T.wait("a clipboard event", function() return table.concat(events):find("clipboa
 stream:kill(15)
 T.pass("yanks reach the clipboard of the computer showing the pane")
 
+local panes = T.blocks("nvim.view")
+T.lua([[local function open()
+    vim.cmd("noautocmd botright split")
+    vim.api.nvim_win_set_buf(0, vim.api.nvim_create_buf(false, true))
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a list" })
+    vim.bo.filetype = "results"
+  end
+  vim.schedule(function() vim.api.nvim_win_call(0, open) end)
+  return true]])
+local list = T.new_block("nvim.view", panes)
+T.shows(list, "a list")
+T.wait("its name", function() return T.title(list) == "results" end)
+assert(T.focused() == a and T.state(a).active, "The focus stays")
+T.ex(list, "q")
+T.wait("it to close", function() return #T.blocks("nvim.view") == #panes end)
+T.pass("a split that a plugin opens on the quiet is a pane too, and leaves the focus alone")
+
+local function popup()
+  T.lua([[require("rex_nvim").layer(function()
+      vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true, { relative = "editor", row = 1, col = 1, width = 20, height = 5 })
+      vim.keymap.set("n", "<esc>", "<cmd>close<cr>", { buffer = true })
+    end) return true]])
+  local layer = T.new_block("nvim.view", panes)
+  T.wait("focus on the popup", function() return T.focused() == layer end)
+  vim.wait(300)
+  return layer
+end
+for _, id in ipairs(panes) do
+  T.focus(id)
+  T.wait("focus", function() return T.state(id).active end)
+  T.key(popup(), "escape")
+  T.wait("focus back on the same pane", function() return T.focused() == id and T.state(id).active end)
+  T.cli("block", "close", "-s", T.sid, popup())
+  T.wait("focus back after closing it in Rex", function() return T.focused() == id and T.state(id).active end)
+end
+T.pass("closing a popup returns to the pane that opened it, also when there are several")
+T.focus(a)
+T.wait("focus", function() return T.state(a).active end)
+
 T.ex(a, "RexTerminal echo from-terminal")
 local terminal = T.wait("a terminal", function()
   for _, id in ipairs(T.blocks("terminal.shell")) do if id ~= T.anchor then return id end end

@@ -6,7 +6,7 @@ An IDE inside the [Rex](https://www.superlogical.com/rex/) terminal. Neovim edit
 
 On its own, Neovim draws its splits, tabs and file tree inside one terminal pane, while Rex has splits and tabs of its own around it. rex.nvim hands Neovim's windows to Rex instead. `:vsplit` opens a Rex pane and `:tabedit` opens a Rex tab, even when it's a plugin that calls them, and `Ctrl-H/J/K/L` moves between files, the tree and terminals.
 
-Search, completion, language servers, formatting and git work from the first start, in whatever theme you've set in Rex. Your own `~/.config/nvim` is left alone.
+It comes with a Neovim config where search, completion, language servers, formatting and git work from the first start, in whatever theme you've set in Rex. You can also [use your own config](#using-your-own-config).
 
 [This post](https://strukchinsky.ru/blog/rex-nvim/) explains how it works, with more screenshots.
 
@@ -78,9 +78,31 @@ Other agents can run `rex do -b "$REX_BLOCK" review`, with `base=main` to includ
 
 The review itself is [review.nvim](https://github.com/georgeguimaraes/review.nvim) on top of [codediff.nvim](https://github.com/esmuellert/codediff.nvim), which downloads a compiled library from its GitHub releases the first time.
 
+## Using your own config
+
+To use the config you already have in `~/.config/nvim`, change the line in `~/.config/rex/init.lua` and run `rex config reload`:
+
+```lua
+require("rex_nvim") { config = "nvim" }
+```
+
+The name is a folder in `~/.config`, so `config = "kickstart"` works too. Quit projects that are open with `:qa` first.
+
+Splits, tabs, `Ctrl-W` with `H/J/K/L` and your shorter keys for it, `Cmd-S` and unsaved text work as described above, whatever plugins you use. rex.nvim knows a few of them and does more for those:
+
+| Plugin | In Rex |
+| --- | --- |
+| [snacks.nvim](https://github.com/folke/snacks.nvim) pickers, [Telescope](https://github.com/nvim-telescope/telescope.nvim) | open in a floating pane |
+| [Neo-tree](https://github.com/nvim-neo-tree/neo-tree.nvim) | `:Neotree` is the project tree |
+| [aerial.nvim](https://github.com/stevearc/aerial.nvim) | `:AerialToggle` is the outline |
+
+Other plugins look like they do in plain Neovim, inside a pane. The keys and the theme on this page belong to the config that comes with rex.nvim, but `:colorscheme rex` works in yours. `vim.g.rex_nvim` is set, in case your config should do something different in Rex.
+
+Tested with [LazyVim](https://www.lazyvim.org) and [kickstart.nvim](https://github.com/nvim-lua/kickstart.nvim). Reviews always use the config that comes with rex.nvim.
+
 ## Settings
 
-Your own Neovim config for rex.nvim goes in `~/.config/rex.nvim/init.lua`:
+To change the config that comes with rex.nvim, add to it in `~/.config/rex.nvim/init.lua`:
 
 ```lua
 vim.pack.add({ "https://github.com/folke/tokyonight.nvim" })
@@ -91,7 +113,7 @@ vim.g.autoformat = false          -- don't format on save
 
 `:Mason` installs language servers.
 
-In an editor, `Cmd-P` and `Cmd-/` go to Neovim and not to Rex. If you don't want that, or Neovim isn't found, change the line in `~/.config/rex/init.lua`:
+In an editor, `Cmd-P` and `Cmd-/` go to Neovim and not to Rex, except with your own config. If you don't want that, or Neovim isn't found, change the line in `~/.config/rex/init.lua`:
 
 ```lua
 require("rex_nvim") { keys = false, nvim = "/path/to/nvim" }

@@ -39,7 +39,7 @@ local function attach(view)
     attach = true, sidebar = view.cache.sidebar,
     path = state.path or options.path, cursor = state.cursor or options.cursor,
     pid = options.pid, buffer = not state.path and options.buffer or nil, window = options.window,
-    token = options.token, layer = options.token ~= nil or nil,
+    token = options.token, layer = options.token ~= nil or nil, stay = options.stay,
     width = view.cache.width, height = view.cache.height,
   })
 end
@@ -100,7 +100,7 @@ end
 
 -- A picker or file opened from a sidebar belongs to a file pane in its tab.
 local function project(sidebar, request)
-  local session = sidebar.options.session_id
+  local session = sidebar.cache.editor.session
   local target, err = layout.target(sidebar)
   if err then return nil, err end
   if target and not request.kind then
@@ -169,7 +169,7 @@ local function run(editor, options)
   local partial = ""
   local proc, err = rex.exec.start({
     nvim, "--clean", "-i", "NONE", "-l", driver, options.root,
-    options.review and "review" or options.clean and "clean" or "bundled",
+    options.review and "review" or options.clean and "clean" or "project",
     options.session_id, editor.id, options.review,
   }, {
     cwd = options.root,
@@ -262,6 +262,7 @@ local view_type = {
       editor_id = { type = "string" }, path = { type = "string" }, cursor = { type = "array" },
       buffer = { type = "integer" }, window = { type = "integer" }, pid = { type = "integer" },
       token = { type = "integer" }, title = { type = "string" }, shortcut = { type = "string" },
+      stay = { type = "boolean" }, -- leave the focus where it is
     },
   },
   methods = {

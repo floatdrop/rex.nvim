@@ -16,6 +16,7 @@ local token = 0
 local review = vim.env.REX_NVIM_REVIEW and vim.json.decode(vim.env.REX_NVIM_REVIEW)
 vim.env.REX_NVIM_REVIEW = nil
 M.reviewing = review ~= nil
+local own = vim.env.REX_NVIM_CONFIG ~= nil -- a person's own configuration
 if review then vim.o.swapfile = false end
 
 local function notify(chan, event, ...)
@@ -96,7 +97,14 @@ local mode_names = {
   c = "COMMAND", R = "REPLACE", s = "SELECT", S = "SELECT", t = "TERMINAL",
 }
 
-local sidebar_names = { ["neo-tree"] = "Files", aerial = "Outline" }
+-- What to call a window that shows no file: the file in it at a review, or the
+-- name of the plugin that it belongs to.
+local plugin_names = { ["neo-tree"] = "Files", aerial = "Outline", snacks_layout_box = "Explorer" }
+local function label_of(buf)
+  local type = vim.bo[buf].filetype
+  local unnamed = vim.bo[buf].buftype == "nofile" and type ~= "" and api.nvim_buf_get_name(buf) == ""
+  return review and review.label(buf) or plugin_names[type] or unnamed and type or nil
+end
 
 local function status(win, buf, is_active)
   local c, left, right = colors, {}, {}
@@ -104,9 +112,8 @@ local function status(win, buf, is_active)
   local accent = (mode == "i" or mode == "t") and c.insert or mode:match("[vVsS\22]") and c.visual or c.accent
   if is_active then left[1] = { " " .. (mode_names[mode] or mode) .. " ", c.on_accent, accent, true } end
   local name = api.nvim_buf_get_name(buf)
-  local label = review and review.label(buf) or name == "" and "Untitled" or fn.fnamemodify(name, ":~:.")
+  local label = label_of(buf) or name == "" and "Untitled" or fn.fnamemodify(name, ":~:.")
   if vim.bo[buf].buftype == "quickfix" then label = vim.w[win].quickfix_title or "Quickfix" end
-  label = sidebar_names[vim.bo[buf].filetype] or label
   local color = c.dim
   if is_active then color = c.fg end -- which can be nil, the theme's own
   left[#left + 1] = { " " .. label, color }
@@ -122,10 +129,14 @@ local function status(win, buf, is_active)
   return { left = left, right = right, bg = c.status, insert = c.insert }
 end
 
--- The icon for the title of a pane, if the configuration has mini.icons.
+-- The icon for the title of a pane, if the configuration has a plugin with icons.
 local function icon(buf)
-  local icons = package.loaded["mini.icons"]
-  if not icons then return end
+  local icons, devicons = package.loaded["mini.icons"], package.loaded["nvim-web-devicons"]
+  if not icons and devicons then
+    local name = fn.fnamemodify(api.nvim_buf_get_name(buf), ":t")
+    return devicons.get_icon(name) or devicons.get_icon_by_filetype(vim.bo[buf].filetype, { default = true })
+  end
+  if not (icons and icons.get) then return end
   local text, _, unknown = icons.get("file", api.nvim_buf_get_name(buf))
   if unknown then text = icons.get("filetype", vim.bo[buf].filetype) end
   return text
@@ -139,10 +150,15 @@ local function fit(view, width, height)
   api.nvim_win_set_config(view.win, { width = view.width, height = view.height })
 end
 
-local changed
+local changed, adopt_splits
 local function publish()
+  adopt_splits() -- of plugins that open them without an event
   -- No event tells that a "Press ENTER" prompt is over.
   if api.nvim_get_mode().mode:find("^r") then vim.defer_fn(changed, 100) end
+  -- Status line plugins turn these on, but Rex shows its own instead.
+  for _, name in ipairs({ "laststatus", "showtabline" }) do
+    if vim.o[name] ~= 0 then vim.o[name] = 0 end
+  end
   local win = api.nvim_get_current_win()
   active = by_win[win] or active
   if active and views[active] then views[active].used = vim.uv.now() end
@@ -158,7 +174,7 @@ local function publish()
         cursor = api.nvim_win_get_cursor(view.win), modified = vim.bo[buf].modified,
         active = active == id, buftype = vim.bo[buf].buftype, filetype = vim.bo[buf].filetype,
         mode = api.nvim_get_mode().mode, layer = view.layer and true or nil,
-        icon = not view.layer and icon(buf) or nil, label = review and review.label(buf) or nil,
+        icon = not view.layer and icon(buf) or nil, label = label_of(buf),
         base = active == id and win ~= base and normal(win) or nil,
         status = not view.layer and status(view.win, buf, active == id) or nil,
       }
@@ -170,7 +186,7 @@ local function publish()
   end
   local file = views[active]
   local path = file and file.state and file.state.buftype == "" and file.state.path
-  if path and path ~= "" and M.reveal_file then
+  if path and path ~= "" then
     for _, tree in pairs(views) do
       if tree.sidebar == "tree" and tree.chan == file.chan and tree.followed ~= path and valid(tree.win) then
         tree.followed = path
@@ -180,7 +196,7 @@ local function publish()
   end
   -- Neovim moved to another pane by itself, for example to a definition.
   if active ~= announced then
-    if active then tell(active, { focus = true, after_close = not views[announced] }) end
+    if active then tell(active, { focus = true, after_close = announced ~= false and not views[announced] }) end
     announced = active
   end
 end
@@ -200,6 +216,8 @@ local function forget(id)
   if not view then return end
   if by_win[view.win] == id then by_win[view.win] = nil end
   views[id] = nil
+  -- Rex focuses some pane when a floating one closes. false: correct that.
+  if view.layer and announced == id then announced = false end
   if view.layer then layers[view.layer] = nil end
   if active == id then active = nil end
 end
@@ -280,7 +298,7 @@ local function attach(req)
     view.chan, view.state = req.chan, nil
     fit(view, req.width, req.height)
   elseif req.sidebar then
-    if not M.sidebars then
+    if not M.has(req.sidebar) then
       -- The plugins could not be installed. Leave the editor usable on its own.
       notify(req.chan, "close", id)
       return
@@ -312,7 +330,7 @@ local function attach(req)
   if not view.layer then view.width, view.height = req.width, math.max(1, req.height - 1) end
   -- On launch and reconnect a sidebar can arrive after the file. If a person
   -- asked for it, Rex gives it the focus.
-  if view.sidebar and by_win[previous] and valid(previous) then
+  if (view.sidebar or req.stay) and by_win[previous] and valid(previous) then
     api.nvim_set_current_win(previous)
     return
   end
@@ -333,6 +351,8 @@ local function close(id)
   if valid(view.win) then pcall(api.nvim_win_hide, view.win) end
 end
 
+local spread_out = not review -- a review first shows its own windows, see spread
+
 -- Convert an ordinary split into a Rex pane beside the pane it came from.
 local function adopt(win)
   if not valid(win) or win == base or not normal(win) or by_win[win] then return end
@@ -343,11 +363,20 @@ local function adopt(win)
   local column = fn.winlayout()[1] == "col"
   local share = column and height / vim.o.lines or width / vim.o.columns
   local before = fn.win_screenpos(win)[column and 1 or 2] < fn.win_screenpos(base)[column and 1 or 2]
+  -- Its content can be in floating windows, as in the explorer of snacks.nvim.
+  local current = api.nvim_get_current_win()
+  local focus = current == win or api.nvim_win_get_config(current).win == win
   api.nvim_win_set_config(win, { external = true, width = width, height = height, border = "none" })
   tell(id, { layout = {
-    kind = column and "below" or "right", window = win, pid = pid, before = before,
+    kind = column and "below" or "right", window = win, pid = pid, before = before, stay = not focus,
     ratio = math.max(0.1, math.min(0.9, before and share or 1 - share)),
   } })
+end
+
+function adopt_splits()
+  if not spread_out or #api.nvim_list_tabpages() > 1 and not review then return end
+  ensure_base()
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do adopt(win) end
 end
 
 -- A tabpage would carry every pane along and close them with it. Move its
@@ -365,7 +394,6 @@ end
 -- Show the windows of the current tab page as panes, from left to right. The
 -- first one takes over the pane that is there. A share is the part that stays
 -- on the left when the next pane is split off.
-local spread_out = not review
 local function spread(wins, shares, done)
   local id, last = active, 1
   base = api.nvim_open_win(scratch(), false, { split = "below", win = -1, height = 1 })
@@ -434,13 +462,25 @@ end
 
 --- Run code that opens floating windows, such as a picker, in a floating Rex
 --- pane over the whole tab instead of inside the current pane.
+---@param run fun(win: integer) gets the window that is current before that
 ---@param title? string
 function M.layer(run, title)
+  local view = views[current_view()]
+  if view and view.layer then return run(api.nvim_get_current_win()) end
   token = token + 1
+  if view and view.sidebar then
+    -- A file that is chosen there belongs in a file pane, not in the sidebar.
+    local name = "layer " .. token
+    M.shortcuts[name] = function()
+      M.shortcuts[name] = nil
+      M.layer(run, title)
+    end
+    return M.project(name)
+  end
   layers[token] = { run = run, origin = api.nvim_get_current_win() }
   if not layout({ kind = "layer", token = token, title = title or "Neovim" }) then
     layers[token] = nil
-    run()
+    run(api.nvim_get_current_win())
   end
 end
 
@@ -464,8 +504,8 @@ function M.project(shortcut)
 end
 
 local function sidebar(kind)
-  if M.sidebars then return layout({ kind = kind }) end
-  vim.notify("The " .. kind .. " needs the plugins of rex.nvim", vim.log.levels.WARN)
+  if M.has(kind) then return layout({ kind = kind }) end
+  return M.instead(kind)
 end
 function M.tree() return sidebar("tree") end
 function M.outline() return sidebar("outline") end
@@ -482,12 +522,7 @@ local function start_layer(id)
   local view = views[id]
   local layer = view and layers[view.layer]
   if not layer then return end
-  if valid(layer.origin) then
-    for _, other in pairs(views) do
-      if valid(other.win) then vim.w[other.win].snacks_main = other.win == layer.origin or nil end
-    end
-  end
-  local ok, err = pcall(layer.run)
+  local ok, err = pcall(layer.run, layer.origin)
   if not ok then vim.notify(tostring(err), vim.log.levels.ERROR) end
   -- The layer lasts as long as focus stays in the floats it opened. Pickers
   -- open late, or not at all when they find nothing.
@@ -623,12 +658,14 @@ function M.request(chan, req)
     if req.token and layers[req.token] then
       local run = layers[req.token].run
       layers[req.token] = nil
-      run()
+      run(api.nvim_get_current_win())
     end
   elseif not view then
     return
   elseif req.close then
+    local layer = layers[view.layer]
     close(id)
+    if layer and valid(layer.origin) then api.nvim_set_current_win(layer.origin) end
   elseif req.start then
     vim.schedule(function() start_layer(id) end)
   elseif req.width then
@@ -659,6 +696,12 @@ function M.request(chan, req)
   return active
 end
 
+-- The bridge calls this after it dismissed a question, see ui.lua.
+function M.unanswered()
+  M.notice("Something asked a question while Neovim started, and got no answer, because no pane could show it yet.\n\n"
+    .. "If anything is missing, start this configuration once in plain Neovim.\n\nPress any key to go on.")
+end
+
 -- The bridge calls this when a message has been on the status row for a while.
 function M.clear_message()
   if api.nvim_get_mode().mode:match("^[niv]") then api.nvim_echo({ { "" } }, false, {}) end
@@ -670,10 +713,13 @@ for name, kind in pairs({ RexSplit = "below", RexVsplit = "right", RexTab = "tab
 end
 api.nvim_create_user_command("RexTree", M.tree, { desc = "Focus the project tree" })
 api.nvim_create_user_command("RexOutline", M.outline, { desc = "Focus the outline of the file" })
+api.nvim_create_user_command("RexReview", M.review, { desc = "Review what is not committed" })
 api.nvim_create_user_command("RexTerminal", function(opts)
   local command = opts.args ~= "" and { vim.o.shell, "-c", opts.args } or nil
   M.terminal(command, { label = opts.args ~= "" and opts.args or nil, keep = true })
 end, { nargs = "*", complete = "shellcmd", desc = "Run a command in a Rex terminal" })
+
+assert(loadfile(dir .. "/plugins.lua"))(M)
 
 -- Events ---------------------------------------------------------------------
 
@@ -696,14 +742,7 @@ local function recolor()
 end
 on("ColorScheme", recolor)
 on("OptionSet", recolor, { pattern = "termguicolors" })
-on("WinNew", function()
-  local win = api.nvim_get_current_win()
-  vim.schedule(function()
-    if not spread_out or #api.nvim_list_tabpages() > 1 and not review then return end
-    ensure_base()
-    adopt(win)
-  end)
-end)
+on("WinNew", function() vim.schedule(adopt_splits) end)
 if not review then on("TabNewEntered", function() vim.schedule(adopt_tab) end) end
 on("WinEnter", function()
   if api.nvim_get_current_win() ~= base then return end
@@ -783,6 +822,12 @@ on("VimEnter", function()
   -- Each pane draws its own status line and shares that row with messages.
   vim.o.hidden, vim.o.cmdheight, vim.o.laststatus = true, 1, 0
   vim.o.showmode, vim.o.showcmd, vim.o.ruler = false, false, false
+  -- Plain Neovim would have shown these on the first screen.
+  if own and #fn.glob(fn.stdpath("config") .. "/init.{lua,vim}", true, true) == 0 then
+    M.notice("There is no configuration in " .. fn.fnamemodify(fn.stdpath("config"), ":~") .. ".\n\nPress any key to go on without.")
+  end
+  local errors = own and fn.execute("messages"):match("Error in .*")
+  if errors then M.notice("Neovim started with errors.\n\n" .. errors .. "\n\nPress any key to go on. :messages shows them again.") end
   vim.schedule(function()
     colors = theme()
     broadcast("ready")
