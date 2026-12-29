@@ -261,7 +261,7 @@ local view_type = {
     properties = {
       editor_id = { type = "string" }, path = { type = "string" }, cursor = { type = "array" },
       buffer = { type = "integer" }, window = { type = "integer" }, pid = { type = "integer" },
-      token = { type = "integer" }, shortcut = { type = "string" },
+      token = { type = "integer" }, title = { type = "string" }, shortcut = { type = "string" },
     },
   },
   methods = {
@@ -307,6 +307,7 @@ local view_type = {
     editor.views[self.id] = self
     self.cache.editor = editor
     if self.options.token then editor.opening, self.cache.opened = self, rex.time.monotonic() end
+    if self.options.title then self:set_title(self.options.title) end
     attach(self)
     if self.options.shortcut and not self.state.started then
       self.state.started = true

@@ -434,10 +434,11 @@ end
 
 --- Run code that opens floating windows, such as a picker, in a floating Rex
 --- pane over the whole tab instead of inside the current pane.
-function M.layer(run)
+---@param title? string
+function M.layer(run, title)
   token = token + 1
   layers[token] = { run = run, origin = api.nvim_get_current_win() }
-  if not layout({ kind = "layer", token = token }) then
+  if not layout({ kind = "layer", token = token, title = title or "Neovim" }) then
     layers[token] = nil
     run()
   end

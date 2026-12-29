@@ -273,7 +273,7 @@ end
 local function pick(source, options_for)
   return function()
     local settings = options_for and options_for() or {}
-    rex.layer(function() Snacks.picker.pick(source, settings) end)
+    rex.layer(function() Snacks.picker.pick(source, settings) end, "\u{f002} " .. Snacks.picker.util.title(source))
   end
 end
 
@@ -291,7 +291,7 @@ map("<leader>su", pick("undo"), "Undo history")
 project("<leader>sR", pick("resume"), "Resume last search")
 map("<leader>sw", function()
   local word = vim.fn.expand("<cword>")
-  rex.layer(function() Snacks.picker.grep_word({ search = word }) end)
+  rex.layer(function() Snacks.picker.grep_word({ search = word }) end, "\u{f002} " .. word)
 end, "Search word")
 project({ "<D-S-p>", "<leader>:" }, pick("commands"), "Commands")
 

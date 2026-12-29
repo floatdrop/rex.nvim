@@ -98,7 +98,8 @@ local function block_for(editor_id, request)
     flavor = prefix .. "view",
     options = {
       editor_id = editor_id, path = request.path, cursor = request.cursor, pid = request.pid,
-      buffer = request.buffer, window = request.window, token = request.token, shortcut = request.shortcut,
+      buffer = request.buffer, window = request.window, token = request.token, title = request.title,
+      shortcut = request.shortcut,
     },
   }
 end
