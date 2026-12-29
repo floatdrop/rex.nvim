@@ -26,6 +26,7 @@ T.wait("the reason", function()
 end, 20000)
 T.shows(tab.view, "127.0.0.1")
 T.shows(tab.view, ":qa and reopen the project")
+T.wait("no tree after a failed download", function() return #T.blocks("nvim.tree") == 0 end)
 
 -- The editor still works for editing.
 T.key(tab.view, "x")

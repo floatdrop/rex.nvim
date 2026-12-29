@@ -13,6 +13,7 @@ local groups = {
   Normal = {}, NormalFloat = {}, FloatBorder = { blue }, FloatTitle = { blue, bold = true }, WinSeparator = { faint },
   StatusLine = { nil, raised }, StatusLineNC = { dim, raised }, SignColumn = {}, FoldColumn = { faint }, Folded = { dim, line },
   LineNr = { faint }, CursorLineNr = { blue, bold = true }, CursorLine = { nil, line }, CursorColumn = { nil, line },
+  NeoTreeCursorLine = { nil, selected },
   ColorColumn = { nil, line }, Visual = { nil, selected }, MatchParen = { yellow, selected, bold = true },
   Search = { background, yellow }, CurSearch = { background, magenta }, IncSearch = { background, magenta },
   Substitute = { background, red }, QuickFixLine = { nil, selected }, NonText = { faint }, Whitespace = { faint },

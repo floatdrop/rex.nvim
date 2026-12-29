@@ -60,8 +60,8 @@ T.pass(":tabedit opens a Rex tab and keeps the other panes")
 
 T.focus(a)
 T.wait("focus", function() return T.state(a).active end)
-T.ex(a, [[lua require("rex_nvim").navigate("left")]])
-T.wait("focus on the tree", function() return T.focused() == tab.tree end)
+T.ex(a, [[lua require("rex_nvim").navigate("right")]])
+T.wait("focus on a split", function() return T.focused() == b end)
 T.focus(a)
 T.ex(a, ("lua vim.api.nvim_set_current_win(%d)"):format(T.state(b).window))
 T.wait("Rex to follow Neovim", function() return T.focused() == b end)
@@ -146,5 +146,5 @@ end)
 local opened = vim.json.decode(T.cli("do", "-s", sid, "-b", pane, "open_project", "clean=true", "--json"))
 opened = opened.result or opened
 T.sid = sid
-T.wait("the project of the focused pane", function() return T.state(opened.tree).root == T.root end)
+T.equal(opened.root, T.root, "The project of the focused pane")
 T.pass("open_project finds the project of the focused pane")

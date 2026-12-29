@@ -1,3 +1,4 @@
+-- Use the bundled configuration, including a real Neo-tree in each shell.
 local T = ...
 local cwd = T.root .. "/src"
 vim.fn.mkdir(T.root .. "/.git", "p")
@@ -11,8 +12,6 @@ end
 local function terminal(...)
   local shell = T.shell(cwd, ...)
   run(shell, ". '" .. T.dir .. "/rex_nvim/nvim.sh'; before=$$")
-  -- Use the real Rex CLI, but don't download plugins in this suite.
-  run(shell, 'rex() { command rex "$@" clean=true; }')
   return shell
 end
 
@@ -33,7 +32,7 @@ local function launch(shell, command)
   local marker = vim.fn.tempname()
   run(shell, command .. ' && echo "$before:$$:$PWD" > ' .. marker)
   local tree = T.new_block("nvim.tree", trees, 40, 16)
-  local view = T.new_block("nvim.view", views)
+  local view = T.new_block("nvim.view", views, 80, 18, 80000)
   local window, layer = location(view)
   T.equal(window, original, "The calling tab")
   T.equal(#T.view().windows, count, "No new tab")
@@ -41,7 +40,9 @@ local function launch(shell, command)
   T.equal(layer.layer_id, source.layer_id, "The original layout")
   T.equal(select(2, location(tree)).layer_id, layer.layer_id, "The tree is tiled too")
   T.equal(location(shell), nil, "The shell takes no space")
+  T.wait("Neo-tree", function() return T.state(tree).filetype == "neo-tree" end)
   T.equal(T.state(tree).root, T.root, "The project root")
+  T.equal(T.pid(tree), T.pid(view), "The tree runs in the project Neovim")
   T.wait("focus on the editor", function() return T.focused() == view end)
   T.equal(vim.uv.fs_stat(marker), nil, "The shell waits")
   return view, function()

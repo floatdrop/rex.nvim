@@ -2,7 +2,7 @@ local T = ...
 T.write(T.root .. "/guide.md", { "# Guide", "", "Intro", "", "## Install", "", "Steps", "", "### Linux", "", "apt", "", "## Use", "", "Run it", "", "### Linux", "", "ls" })
 T.write(T.root .. "/shop.x", { "type Cart", "  field items", "  func add", "    var é, total", "  func clear", "end", "", "func main", "end" })
 local tab = T.open()
-local view, tree = tab.view, tab.tree
+local view = tab.view
 T.ex(view, "edit guide.md")
 T.wait("the file", function() return T.state(view).path == T.root .. "/guide.md" end)
 
@@ -123,8 +123,8 @@ T.cli("api", "call", "server.plugin_restart", '{"name":"rex.nvim"}')
 T.wait("the outline to come back", function() return names(outline) == "Cart|  add|  clear|main" end, 10000)
 T.pass("the outline survives a plugin restart")
 
-local below = split(outline)
-assert(below:find(tree, 1, true) and not below:find(view, 1, true), "The outline is under the tree: " .. below)
+local beside = split(outline)
+assert(beside:find(view, 1, true), "The outline is beside the editor without a tree: " .. beside)
 T.focus(view)
 T.ex(view, "RexOutline")
 T.wait("focus on the outline", function() return T.focused() == outline end)
@@ -138,7 +138,7 @@ shows(moved, "Cart|  add|  clear|main")
 T.key(moved, "q")
 T.wait("no outline", function() return #T.blocks("nvim.outline") == 0 end)
 T.wait("focus on the editor", function() return T.focused() == other end)
-T.pass("one outline, under the tree or beside the editor, that comes along to other tabs")
+T.pass("one outline, beside the editor, that comes along to other tabs")
 
 moved = open(other)
 T.ex(other, "qa!")

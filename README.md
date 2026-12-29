@@ -5,7 +5,7 @@ An IDE that runs inside [Rex](https://www.superlogical.com/rex/). Neovim edits t
 ![The project tree, the outline, a Go file with completion, and passing tests in a Rex terminal](assets/editor.png)
 
 - **Every split is a Rex pane.** `:vsplit`, `:help` and `:tabedit` open Rex panes and tabs, also when a plugin calls them.
-- **Files move by drag and drop.** Drop files on the tree to copy them in, or drag them inside the tree to move them.
+- **[Neo-tree](https://github.com/nvim-neo-tree/neo-tree.nvim) runs in a tiled pane.** Browse and manage files without leaving Neovim. Open files and search results in the active editor split.
 - **Restarts lose nothing.** Unsaved text and undo history survive a restart of the plugin or the Rex server.
 - **It looks like Rex.** Colors come from your Rex theme and change with it, also between light and dark. Titles of panes show an icon for the type of file.
 - **It comes configured.** Search, completion, language servers, formatting and git work right away. Your own `~/.config/nvim` is neither read nor changed.
@@ -65,16 +65,18 @@ When the last view of a project closes with unsaved changes, Rex asks whether to
 | `Space c s`, `Space s s` | Go to the outline of the file, or search in it |
 | `Space w v`, `Space w s`, `Space w z` | Split right, split below, zoom |
 
-In the tree:
+File and project shortcuts, including `Space Space`, `Cmd-P`, `Space /` and `Cmd-Shift-F`, also work from the tree and outline. They use the last active editor split in the same tab, not the sidebar.
+
+In Neo-tree, `Space` is the leader. Use `Enter` to expand a folder.
 
 | Key | Action |
 | --- | --- |
-| Click | Select a file, or expand a folder |
-| Double click | Open the file in the active pane |
-| `Enter`, `l` | Open in the active pane, or expand a folder |
-| `v`, `s`, `t` | Open right, below, or in a tab |
-| `a`, `r`, `d` | Add (end with `/` for a folder), rename or move, delete |
-| `y`, `u`, `R`, `?` | Copy path, upload, reload, all keys |
+| Click | Select a file or folder |
+| `Enter`, double-click | Open a file or expand a folder |
+| `s`, `S`, `t` | Open right, below, or in a tab |
+| `a`, `A`, `r`, `d` | Add a file, add a folder, rename, delete |
+| `y`, `x`, `p` | Copy, cut, paste |
+| `H`, `R`, `?`, `q` | Toggle hidden files, refresh, show all keys, close the tree |
 
 The outline lists the functions, types and headings of the file and follows the cursor. In it, `Enter` or a click goes to a symbol, `h` and `l` fold, `a` also shows fields and variables, and `q` closes it.
 
@@ -126,7 +128,7 @@ Without a color scheme of your own, the editor uses the theme that you chose in 
 
 Language servers start when their program is installed. `:Mason` installs more.
 
-While an editor has focus, `Cmd-P` and `Cmd-/` go to it and not to Rex. To change that, or if Neovim is not found, pass options in Rex's `init.lua`:
+While an editor has focus, `Cmd-P` and `Cmd-/` go to it and not to Rex. The tree and outline also take `Cmd-P`, but leave `Cmd-/` to Rex. To change that, or if Neovim is not found, pass options in Rex's `init.lua`:
 
 ```lua
 require("rex_nvim") { keys = false, nvim = "/path/to/nvim" }
@@ -134,8 +136,8 @@ require("rex_nvim") { keys = false, nvim = "/path/to/nvim" }
 
 ## Limits
 
-- Files cannot be dragged out of the tree into other panes or apps. Press `y` to copy the path.
-- Files from another computer cannot be dropped on the tree. Press `u` to open Rex's file browser, and drop them there.
+- Neo-tree does not support Rex drag-and-drop. Use `x` or `y`, then `p` to move or copy files. Use the Rex file browser for uploads. You can still drop local files and text on editor panes.
+- A clean project (`clean=true`) or a failed plugin download leaves you with the editor only, without Neo-tree.
 - Developed on macOS. Linux and remote hosts are not tested yet.
 - Rex's plugin API is experimental and may change between releases.
 

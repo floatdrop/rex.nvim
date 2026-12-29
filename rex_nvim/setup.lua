@@ -128,11 +128,11 @@ local function switch_app(ctx, view)
 end
 
 -- Go to the tab that already shows the project in this session, if there is one.
-local function reopen(ctx, root, file, review)
+local function reopen(ctx, root, file, review, clean)
   local result = rex.call("session.list_blocks", { session_id = ctx.session_id })
   for _, block in ipairs(result and result.blocks or {}) do
     if block.flavor == "dev.floatdrop.rex.nvim.view" then
-      local shown = ask(ctx, block.block_id, "open", { root = root, path = file, review = review })
+      local shown = ask(ctx, block.block_id, "open", { root = root, path = file, review = review, clean = clean })
       if shown and shown.view then
         shown.window_id = block.window_id
         return shown
@@ -143,14 +143,17 @@ end
 
 -- Shortcuts of the Rex app that an editor needs, with what they do elsewhere.
 local shared_keys = {
-  ["cmd+p"] = { action = "pane.go_to", code = "key_p", char = "p" },
+  ["cmd+p"] = { action = "pane.go_to", code = "key_p", char = "p", project = true },
   ["cmd+/"] = { action = "client.sidebar.toggle", code = "slash", char = "/" },
 }
 
-local function in_editor(ctx)
+local function in_editor(ctx, key)
   local result = ctx.block_id and rex.call("session.list_blocks", { session_id = ctx.session_id })
   for _, block in ipairs(result and result.blocks or {}) do
-    if block.block_id == ctx.block_id then return block.flavor == "dev.floatdrop.rex.nvim.view" end
+    if block.block_id == ctx.block_id then
+      local pane = block.flavor:match("^dev%.floatdrop%.rex%.nvim%.(.+)$")
+      return pane == "view" or key.project and (pane == "tree" or pane == "outline")
+    end
   end
   return false
 end
@@ -165,7 +168,7 @@ local function share_keys()
     run = function(ctx, args)
       local key = shared_keys[args.key] or error("Not a shared key: " .. args.key, 0)
       -- Queued, because waiting for the app's answer could hold up the key.
-      if not in_editor(ctx) then return rex.client.queue(key.action) end
+      if not in_editor(ctx, key) then return rex.client.queue(key.action) end
       local ok, err = rex.block(ctx.block_id):event {
         type = "key", key = key.code, mods = "super", consumed_mods = "", text = "",
         unshifted_codepoint = key.char:byte(), composing = false, action = "press",
@@ -303,7 +306,7 @@ return function(options)
     if not info or info.kind ~= "directory" then error("Not a directory: " .. path, 0) end
 
     -- Each shell waits for its own panes, even when they share one Neovim.
-    local shown = not args.same_tab and reopen(ctx, root, file)
+    local shown = not args.same_tab and reopen(ctx, root, file, nil, args.clean)
     if shown then
       switch_app(ctx, shown.view)
       return shown
@@ -311,16 +314,15 @@ return function(options)
 
     local options = { root = root, clean = args.clean == true, shell = args.same_tab and shell_pane(ctx) or nil }
     local tab = launch(ctx, options, root:match("[^/]+$") or "/", function(editor)
-      return rex.layout.horizontal(0.2,
-        rex.layout.block {
-          flavor = flavor .. "tree",
-          options = { root = root, session_id = ctx.session_id, editor_id = editor },
-        },
-        rex.layout.block { flavor = flavor .. "view", options = { editor_id = editor, path = file } })
+      local view = rex.layout.block { flavor = flavor .. "view", options = { editor_id = editor, path = file } }
+      if options.clean then return view end
+      return rex.layout.horizontal(0.2, rex.layout.block {
+        flavor = flavor .. "tree", options = { root = root, session_id = ctx.session_id, editor_id = editor },
+      }, view)
     end)
     return {
       window_id = tab.window_id, shell = options.shell and options.shell.block_id, editor = tab.editor,
-      tree = tab.block_ids[1], view = tab.block_ids[2],
+      root = root, tree = not options.clean and tab.block_ids[1] or nil, view = tab.block_ids[#tab.block_ids],
     }
   end
 
@@ -393,7 +395,7 @@ return function(options)
     title = "Open Project in rex.nvim",
     description = "Open a tab with the project tree and editor, or go to it if the project is open. "
       .. "With same_tab=true, replace the calling shell pane until the last editor pane closes. "
-      .. "path is a file to show, or a folder in the project.",
+      .. "With clean=true, omit plugins and the tree. path is a file to show, or a folder in the project.",
     category = "rex.nvim", keywords = "neovim editor ide",
     args = { root = "string?", path = "string?", clean = "boolean?", same_tab = "boolean?" },
     run = open,

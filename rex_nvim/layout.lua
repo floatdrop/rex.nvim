@@ -99,7 +99,7 @@ local function block_for(editor_id, request)
     flavor = prefix .. "view",
     options = {
       editor_id = editor_id, path = request.path, cursor = request.cursor, pid = request.pid,
-      buffer = request.buffer, window = request.window, token = request.token,
+      buffer = request.buffer, window = request.window, token = request.token, shortcut = request.shortcut,
     },
   }
 end
@@ -124,9 +124,25 @@ end
 
 -- The tab that each pane is in.
 local function tabs(session)
-  local result, found = rex.call("session.list_blocks", { session_id = session }), {}
+  local result, err = rex.call("session.list_blocks", { session_id = session })
+  local found = {}
   for _, block in ipairs(result and result.blocks or {}) do found[block.block_id] = block.window_id end
-  return found
+  return found, err
+end
+
+-- Tree clicks and sidebar shortcuts use an editor in this tab, never a picker
+-- or a pane that Rex is holding for undo. Prefer the active split.
+function layout.target(sidebar)
+  local tab, err = tabs(sidebar.options.session_id)
+  local here, target = tab[sidebar.id]
+  if not here then return nil, err end
+  for id, view in pairs(sidebar.cache.editor.views) do
+    if tab[id] == here and not view.options.token then
+      if id == sidebar.cache.editor.active then return view end
+      target = target or view
+    end
+  end
+  return target
 end
 
 function layout.from_view(view, request)

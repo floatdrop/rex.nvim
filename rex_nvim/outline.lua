@@ -5,6 +5,7 @@ local hint = "↵ go  h l fold  a all  ?"
 local help = {
   "↵     go to the symbol", "l h   expand, collapse", "a     show all kinds, or the main ones",
   "esc   back to the editor", "q     close",
+  "␣ ␣   find a file", "␣ /   search in the project",
 }
 
 -- The kinds that give a file its structure. Servers also report every field and
@@ -132,6 +133,27 @@ return function(plugin)
     end
   end
 
+  -- Keep incomplete leader sequences here. Never send literal keys to
+  -- Neovim, which may still be editing text in another pane.
+  local function shortcut(self, event)
+    local outline = self.cache
+    local keys = outline.editor.shortcuts
+    if not keys then return end
+    local key = event.key == "space" and " " or event.key
+    local now = rex.time.monotonic()
+    local prefix = outline.prefix and now < outline.deadline and outline.prefix or ""
+    outline.prefix = nil
+    local chord = prefix .. key
+    if keys[chord] == nil then return prefix ~= "" end
+    if keys[chord] then
+      local _, err = plugin.project(self, { shortcut = chord })
+      if err then rex.log("warn", "rex.nvim: " .. tostring(err)) end
+    else
+      outline.prefix, outline.deadline = chord, now + 1
+    end
+    return true
+  end
+
   rex.block_type {
     name = "dev.floatdrop.rex.nvim.outline",
     title = "rex.nvim outline",
@@ -169,6 +191,7 @@ return function(plugin)
     on = {
       mouse = function(self, event)
         local outline = self.cache
+        outline.prefix = nil
         if event.kind == "wheel" then return move(self, (event.dy or 0) * 3) end
         if event.button ~= "left" or event.kind == "move" then return end
         local row = event.y <= (outline.height or 0) and outline.rows[outline.first + event.y - 1]
@@ -184,6 +207,7 @@ return function(plugin)
     key = function(self, event)
       local outline = self.cache
       outline.help = nil
+      if shortcut(self, event) then return end
       local key = event.text and event.text ~= "" and event.text or event.key
       local action = actions[key] or actions[event.key]
       if action then action(self, outline.rows[outline.row]) end

@@ -3,7 +3,7 @@
 -- require("rex_nvim"). Bridges come and go; everything here survives them.
 local api, fn = vim.api, vim.fn
 local dir = vim.fs.dirname(vim.env.REX_NVIM_CLIENT)
-local M = {}
+local M = { shortcuts = {} }
 package.loaded["rex_nvim"] = M
 
 local views, by_win, bridges, layers = {}, {}, {}, {}
@@ -85,13 +85,11 @@ local function theme()
     fg = fg, bg = bg, on_accent = bg or vim.o.termguicolors and "#000000" or 16,
     status = hl("StatusLine", "bg") or hl("CursorLine", "bg") or bg,
     selected = hl("Visual", "bg") or hl("CursorLine", "bg"),
-    target = hl("CursorLine", "bg") or hl("Visual", "bg"),
     directory = hl("Directory", "fg") or fg, dim = hl("Comment", "fg") or fg,
     accent = hl("Function", "fg") or fg, type = hl("Type", "fg") or fg, insert = hl("String", "fg") or fg,
     visual = hl("Statement", "fg") or fg, error = hl("DiagnosticError", "fg") or fg,
     warn = hl("DiagnosticWarn", "fg") or fg,
-    added = hl("Added", "fg") or fg, changed = hl("Changed", "fg") or fg,
-    removed = hl("Removed", "fg") or fg,
+    changed = hl("Changed", "fg") or fg,
   }
 end
 
@@ -109,6 +107,7 @@ local function status(win, buf, is_active)
   local name = api.nvim_buf_get_name(buf)
   local label = review and review.label(buf) or name == "" and "Untitled" or fn.fnamemodify(name, ":~:.")
   if vim.bo[buf].buftype == "quickfix" then label = vim.w[win].quickfix_title or "Quickfix" end
+  if vim.bo[buf].filetype == "neo-tree" then label = "Files" end
   local color = c.dim
   if is_active then color = c.fg end -- which can be nil, the theme's own
   left[#left + 1] = { " " .. label, color }
@@ -167,6 +166,16 @@ local function publish()
       if not vim.deep_equal(state, view.state) then
         view.state = state
         notify(view.chan, "state", id, state)
+      end
+    end
+  end
+  local file = views[active]
+  local path = file and file.state and file.state.buftype == "" and file.state.path
+  if path and path ~= "" and M.reveal_file then
+    for _, tree in pairs(views) do
+      if tree.tree and tree.chan == file.chan and tree.followed ~= path and valid(tree.win) then
+        tree.followed = path
+        M.reveal_file(tree.win, path)
       end
     end
   end
@@ -248,7 +257,7 @@ end
 local function abandoned()
   local found
   for id, view in pairs(views) do
-    if not bridges[view.chan] and not view.layer and valid(view.win) then
+    if not bridges[view.chan] and not view.layer and not view.tree and valid(view.win) then
       if not found or (view.used or 0) > (views[found].used or 0) then found = id end
     end
   end
@@ -261,10 +270,18 @@ end
 local attached -- called with the ID of every new pane
 local function attach(req)
   local id, view = req.id, views[req.id]
-  local same = req.pid == pid
+  local same, previous = req.pid == pid, api.nvim_get_current_win()
   if view and valid(view.win) then
     view.chan, view.state = req.chan, nil
     fit(view, req.width, req.height)
+  elseif req.tree then
+    if not M.show_tree then
+      -- The plugins could not be installed. Leave the editor usable on its own.
+      notify(req.chan, "close", id)
+      return
+    end
+    view = { win = open_window(scratch(), req.width, req.height - 1), tree = true }
+    M.show_tree()
   elseif req.token then
     if not (same and layers[req.token]) then
       notify(req.chan, "close", id)
@@ -288,6 +305,11 @@ local function attach(req)
   view.chan = req.chan
   views[id], by_win[view.win] = view, id
   if not view.layer then view.width, view.height = req.width, math.max(1, req.height - 1) end
+  -- On launch and reconnect the tree can arrive after the file.
+  if view.tree and by_win[previous] and valid(previous) then
+    api.nvim_set_current_win(previous)
+    return
+  end
   api.nvim_set_current_win(view.win)
   active, announced = id, id
   if attached then attached(id) end
@@ -415,7 +437,29 @@ function M.layer(run)
   end
 end
 
-function M.tree() return layout({ kind = "tree" }) end
+-- Rex knows which split can display a file. Neovim also sees windows
+-- belonging to other Rex tabs and sessions, and those kept for undo.
+function M.tree_open(event)
+  local id = by_win[event.state.winid]
+  if not id or not views[id].tree then return end
+  local kinds = { split = "below", vsplit = "right", tabnew = "tab" }
+  tell(id, { project = { path = event.path, kind = kinds[event.open_cmd] } })
+  return { handled = true }
+end
+
+function M.project(shortcut)
+  local id = current_view()
+  if id and views[id].tree then
+    tell(id, { project = { shortcut = shortcut } })
+  else
+    M.shortcuts[shortcut]()
+  end
+end
+
+function M.tree()
+  if not M.show_tree then return vim.notify("Neo-tree is not available", vim.log.levels.WARN) end
+  return layout({ kind = "tree" })
+end
 function M.outline() return layout({ kind = "outline" }) end
 function M.zoom() return layout({ kind = "zoom" }) end
 ---@param direction "left"|"right"|"up"|"down"
@@ -510,22 +554,26 @@ vim.g.clipboard = {
 
 -- Requests from the bridge ---------------------------------------------------
 
-local files = dofile(dir .. "/files.lua")(function(data) broadcast("send", data) end)
-
 local symbols = dofile(dir .. "/symbols.lua") {
   send = function(data) broadcast("send", data) end,
   buffer = function()
     local view = active and views[active]
-    local buf = view and not view.layer and valid(view.win) and api.nvim_win_get_buf(view.win)
+    local buf = view and not view.layer and not view.tree and valid(view.win) and api.nvim_win_get_buf(view.win)
     return buf and vim.bo[buf].buftype == "" and buf or nil
   end,
   show = function(buf)
-    local id = active and views[active] and active or next(views)
+    local id, fallback
     for other, view in pairs(views) do
-      local shown = valid(views[id].win) and api.nvim_win_get_buf(views[id].win) == buf
-      if not shown and not view.layer and valid(view.win) and api.nvim_win_get_buf(view.win) == buf then id = other end
+      if not view.layer and not view.tree and valid(view.win) then
+        if not fallback or other == active then fallback = other end
+        if api.nvim_win_get_buf(view.win) == buf then
+          id = other
+          if other == active then break end
+        end
+      end
     end
-    if not id or not valid(views[id].win) then return false end
+    id = id or fallback
+    if not id then return false end
     api.nvim_set_current_win(views[id].win)
     if api.nvim_get_current_buf() ~= buf then api.nvim_win_set_buf(0, buf) end
     active, announced = id, id
@@ -567,6 +615,10 @@ local function prune()
   end
 end
 
+local function initial()
+  return { theme = colors, shortcuts = vim.tbl_keys(M.shortcuts) }
+end
+
 function M.connect(chan, info)
   for other in pairs(bridges) do
     if not next(api.nvim_get_chan_info(other)) then bridges[other] = nil end
@@ -581,7 +633,7 @@ function M.connect(chan, info)
     if progress then notify(chan, "send", { progress = progress }) end
     return false
   end
-  notify(chan, "send", { theme = colors })
+  notify(chan, "send", initial())
   vim.defer_fn(prune, 10000)
   return true
 end
@@ -594,8 +646,6 @@ function M.request(chan, req)
     if req.token and views[id] then opening = id end
   elseif req.hidden ~= nil then
     closing.hidden(chan, req.hidden)
-  elseif req.files then
-    files(id, req.files)
   elseif req.outline then
     symbols(req.outline)
   elseif req.review then
@@ -625,8 +675,15 @@ function M.request(chan, req)
   elseif req.path then
     edit(view.win, req.path)
     active, announced = id, id
+  elseif req.shortcut and valid(view.win) and M.shortcuts[req.shortcut] then
+    -- Execute the action, not the keystrokes: the file may still be in Insert mode.
+    vim.cmd.stopinsert()
+    api.nvim_set_current_win(view.win)
+    active, announced = id, id
+    M.shortcuts[req.shortcut]()
   elseif req.focus and valid(view.win) and (req.input or not opening or opening == id) then
     -- A floating window, such as a picker, belongs to the pane it opened in.
+    if view.tree and active ~= id then vim.cmd.stopinsert() end
     if not (active == id and floating(api.nvim_get_current_win())) then api.nvim_set_current_win(view.win) end
     active, announced = id, id
   end
@@ -761,7 +818,7 @@ on("VimEnter", function()
   vim.o.showmode, vim.o.showcmd, vim.o.ruler = false, false, false
   vim.schedule(function()
     colors = theme()
-    broadcast("send", { theme = colors })
+    broadcast("send", initial())
     broadcast("ready")
   end)
 end, { once = true, nested = true }) -- nested: recovered files need their own events

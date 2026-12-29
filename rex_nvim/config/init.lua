@@ -1,5 +1,5 @@
 -- The editor configuration that ships with rex.nvim. It leaves out what Rex
--- does itself: file tree, tab bar, window layout, terminals and sessions.
+-- does itself: tab bar, window layout, terminals and sessions.
 -- Your own settings and plugins go in ~/.config/rex.nvim/init.lua, which runs last.
 local rex = require("rex_nvim")
 vim.g.mapleader, vim.g.maplocalleader = " ", "\\"
@@ -22,17 +22,19 @@ local plugins = {}
 for _, repository in ipairs({
   "folke/snacks.nvim", "folke/which-key.nvim", "folke/flash.nvim", "nvim-mini/mini.nvim",
   "neovim/nvim-lspconfig", "mason-org/mason.nvim", "nvim-treesitter/nvim-treesitter",
-  "stevearc/conform.nvim", "mfussenegger/nvim-lint", "lewis6991/gitsigns.nvim",
+  "stevearc/conform.nvim", "mfussenegger/nvim-lint", "lewis6991/gitsigns.nvim", "nvim-lua/plenary.nvim",
 }) do
   plugins[#plugins + 1] = { src = "https://github.com/" .. repository }
 end
+
+plugins[#plugins + 1] = { src = "https://github.com/MunifTanjim/nui.nvim", version = "0.4.0" }
+plugins[#plugins + 1] = { src = "https://github.com/nvim-neo-tree/neo-tree.nvim", version = "3.42.0" }
 
 -- Only a review needs these, and it uses parts of them that are not documented.
 -- So these are the versions that the tests ran with.
 if rex.reviewing then
   for repository, version in pairs({
     ["georgeguimaraes/review.nvim"] = "v1.14.1", ["esmuellert/codediff.nvim"] = "v4.2.2",
-    ["MunifTanjim/nui.nvim"] = "0.4.0",
   }) do
     plugins[#plugins + 1] = { src = "https://github.com/" .. repository, version = version }
   end
@@ -86,6 +88,31 @@ vim.api.nvim_create_autocmd("ColorSchemePre", { callback = function() vim.o.term
 vim.cmd.colorscheme("rex")
 
 require("mini.icons").setup()
+require("mini.icons").mock_nvim_web_devicons()
+require("neo-tree").setup({
+  filesystem = { hijack_netrw_behavior = "disabled", use_libuv_file_watcher = true, bind_to_cwd = false },
+  window = { mappings = {
+    ["<space>"] = "none", -- Space is the leader, including in the tree.
+    ["q"] = function() vim.cmd.close() end, -- close the pane, not just its buffer
+  } },
+  event_handlers = { { event = "file_open_requested", handler = rex.tree_open } },
+})
+
+function rex.show_tree()
+  require("neo-tree.command").execute({ source = "filesystem", position = "current", dir = vim.uv.cwd() })
+end
+
+-- Neo-tree's follow_current_file only follows side splits, not position=current.
+-- Target this exact window: other Rex tabs can have their own trees.
+function rex.reveal_file(win, path)
+  local manager = require("neo-tree.sources.manager")
+  local state = manager.get_state_for_window(win)
+  if not state or state.name ~= "filesystem" or not state.path or not vim.fs.relpath(state.path, path) then return end
+  if not require("neo-tree.ui.renderer").focus_node(state, path, true) and vim.uv.fs_stat(path) then
+    manager.navigate(state, state.path, path)
+  end
+end
+
 require("mini.ai").setup()
 require("mini.pairs").setup()
 require("mini.surround").setup({ mappings = {
@@ -222,6 +249,18 @@ local function map(keys, action, description, mode)
     vim.keymap.set(mode or "n", key, action, { desc = description, silent = true })
   end
 end
+
+-- Project actions run in a file pane even when triggered from a sidebar. Rex gives
+-- us the shifted character in a chord (Cmd-Shift-F is "cmd+F").
+local chords = { ["<D-p>"] = "cmd+p", ["<D-S-f>"] = "cmd+F", ["<D-S-p>"] = "cmd+P", ["<C-/>"] = "ctrl+/" }
+local function project(keys, action, description)
+  for _, key in ipairs(type(keys) == "table" and keys or { keys }) do
+    local shortcut = chords[key] or key:gsub("<leader>", " "):gsub("<space>", " ")
+    rex.shortcuts[shortcut] = action
+    map(key, function() rex.project(shortcut) end, description)
+  end
+end
+
 local function pick(source, options_for)
   return function()
     local settings = options_for and options_for() or {}
@@ -229,23 +268,23 @@ local function pick(source, options_for)
   end
 end
 
-map({ "<leader><space>", "<leader>ff", "<D-p>" }, pick("files"), "Find file")
-map({ "<leader>/", "<leader>sg", "<D-S-f>" }, pick("grep"), "Search in project")
-map({ "<leader>,", "<leader>fb" }, pick("buffers"), "Open buffers")
-map("<leader>fr", pick("recent"), "Recent files")
-map("<leader>fc", pick("files", function() return { cwd = vim.fn.stdpath("config") } end), "Config files")
+project({ "<leader><space>", "<leader>ff", "<D-p>" }, pick("files"), "Find file")
+project({ "<leader>/", "<leader>sg", "<D-S-f>" }, pick("grep"), "Search in project")
+project({ "<leader>,", "<leader>fb" }, pick("buffers"), "Open buffers")
+project("<leader>fr", pick("recent"), "Recent files")
+project("<leader>fc", pick("files", function() return { cwd = vim.fn.stdpath("config") } end), "Config files")
 map("<leader>ss", pick("lsp_symbols"), "Symbols in file")
-map("<leader>sS", pick("lsp_workspace_symbols"), "Symbols in project")
-map("<leader>sd", pick("diagnostics"), "Problems")
-map("<leader>sk", pick("keymaps"), "Keys")
-map("<leader>sh", pick("help"), "Help")
+project("<leader>sS", pick("lsp_workspace_symbols"), "Symbols in project")
+project("<leader>sd", pick("diagnostics"), "Problems")
+project("<leader>sk", pick("keymaps"), "Keys")
+project("<leader>sh", pick("help"), "Help")
 map("<leader>su", pick("undo"), "Undo history")
-map("<leader>sR", pick("resume"), "Resume last search")
+project("<leader>sR", pick("resume"), "Resume last search")
 map("<leader>sw", function()
   local word = vim.fn.expand("<cword>")
   rex.layer(function() Snacks.picker.grep_word({ search = word }) end)
 end, "Search word")
-map({ "<D-S-p>", "<leader>:" }, pick("commands"), "Commands")
+project({ "<D-S-p>", "<leader>:" }, pick("commands"), "Commands")
 
 map("gd", vim.lsp.buf.definition, "Go to definition")
 map("gD", vim.lsp.buf.declaration, "Go to declaration")
@@ -255,18 +294,18 @@ map("gI", vim.lsp.buf.implementation, "Implementations")
 for _, key in ipairs({ "grr", "gra", "grn", "gri", "grt", "grx" }) do pcall(vim.keymap.del, "n", key) end
 map("<leader>ca", vim.lsp.buf.code_action, "Code action", { "n", "x" })
 map("<leader>cr", vim.lsp.buf.rename, "Rename symbol")
-map("<leader>cs", rex.outline, "Symbols outline")
+project("<leader>cs", rex.outline, "Symbols outline")
 map("<leader>cd", vim.diagnostic.open_float, "Line diagnostics")
 map("<leader>cf", function() require("conform").format({ lsp_format = "fallback" }) end, "Format", { "n", "x" })
 map("<leader>cm", "<cmd>Mason<cr>", "Install tools")
 
-map("<leader>gg", function() rex.terminal({ "lazygit" }, { kind = "layer" }) end, "Lazygit")
-map("<leader>gs", pick("git_status"), "Changed files")
-map("<leader>gl", pick("git_log"), "Log")
+project("<leader>gg", function() rex.terminal({ "lazygit" }, { kind = "layer" }) end, "Lazygit")
+project("<leader>gs", pick("git_status"), "Changed files")
+project("<leader>gl", pick("git_log"), "Log")
 map("<leader>gb", function() require("gitsigns").blame_line({ full = true }) end, "Blame line")
 map("<leader>gd", function() require("gitsigns").diffthis() end, "Diff file")
 map("<leader>gp", function() require("gitsigns").preview_hunk() end, "Preview change")
-map("<leader>gv", rex.review, "Review changes")
+project("<leader>gv", rex.review, "Review changes")
 map("<leader>gr", function() require("gitsigns").reset_hunk() end, "Revert change")
 map("<leader>ga", function() require("gitsigns").stage_hunk() end, "Stage change")
 map("]h", function() require("gitsigns").nav_hunk("next") end, "Next change")
@@ -289,13 +328,13 @@ map("q:", "<nop>", "")
 for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
   map({ "<C-" .. key .. ">", "<C-w>" .. key }, function() rex.navigate(direction) end, "Pane " .. direction)
 end
-map({ "<leader>e", "<leader>fe" }, rex.tree, "Project tree")
+project({ "<leader>e", "<leader>fe" }, rex.tree, "Project tree")
 map({ "<leader>wv", "<leader>|" }, function() rex.open("right") end, "Split right")
 map({ "<leader>ws", "<leader>-" }, function() rex.open("below") end, "Split below")
 map("<leader>wt", function() rex.open("tab") end, "Open in a tab")
 map({ "<leader>wz", "<leader>wm" }, rex.zoom, "Zoom")
 map("<leader>wd", "<cmd>close<cr>", "Close")
-map({ "<leader>rt", "<C-/>" }, function() rex.terminal() end, "Terminal")
+project({ "<leader>rt", "<C-/>" }, function() rex.terminal() end, "Terminal")
 
 -- Tests run in a Rex terminal: they keep going if the editor stops, and their
 -- output is a pane like any other. Set vim.g.rex_test to use another command.
@@ -304,7 +343,7 @@ local tests = {
   { "Cargo.toml", { "cargo", "test" } }, { "package.json", { "npm", "test" } },
   { "pyproject.toml", { "pytest" } }, { "Makefile", { "make", "test" } },
 }
-map("<leader>rr", function()
+project("<leader>rr", function()
   local command, folder = vim.g.rex_test, nil
   local file = vim.api.nvim_buf_get_name(0)
   for _, entry in ipairs(tests) do

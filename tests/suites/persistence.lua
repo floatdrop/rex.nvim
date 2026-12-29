@@ -5,7 +5,7 @@ T.write(T.root .. "/b.txt", { "bee" })
 
 local tab = T.open()
 local pid = T.pid(tab.view)
-T.key(tab.tree, "enter")
+T.ex(tab.view, "edit a.txt")
 T.wait("the file", function() return T.state(tab.view).path == file end)
 T.type(tab.view, "jIunsaved ")
 T.key(tab.view, "escape")

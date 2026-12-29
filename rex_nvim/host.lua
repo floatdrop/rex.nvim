@@ -30,9 +30,7 @@ local function declare(line)
   if message.type ~= "welcome" then return line .. "\n" end
   for _, creator in ipairs(message.creators) do
     for _, flavor in ipairs(creator.flavors) do
-      if flavor.name == "tree" then
-        flavor.drop = { "file", "directory" }
-      elseif flavor.name == "view" then
+      if flavor.name == "view" then
         flavor.drop = { "file", "text/plain" }
       end
     end

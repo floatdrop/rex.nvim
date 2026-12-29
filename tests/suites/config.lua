@@ -149,4 +149,4 @@ T.wait("cmd+/ to uncomment the line", function() return vim.startswith(T.lua("re
 -- No app is connected here, so all that can be seen is who was asked.
 local ok, err = T.try("do", "-s", T.sid, "-b", T.anchor, "editor_key", "key=cmd+p")
 assert(not ok and err:find("client action was not delivered", 1, true), err)
-T.pass("cmd+p and cmd+/ go to a focused editor, and to Rex anywhere else")
+T.pass("cmd+p and cmd+/ go to a focused editor, and to Rex outside rex.nvim")

@@ -217,14 +217,14 @@ function T.blocks(flavor)
 end
 
 --- Wait for a block that is not in `known`, give it a size, and return it.
-function T.new_block(flavor, known, columns, rows)
+function T.new_block(flavor, known, columns, rows, timeout)
   local id = T.wait("a new " .. flavor, function()
     for _, block in ipairs(T.blocks(flavor)) do
       if not vim.tbl_contains(known, block) then return block end
     end
   end)
   T.resize(id, columns or 60, rows or 12)
-  if flavor == "nvim.view" then T.wait("its window", function() return T.state(id).window end) end
+  if flavor == "nvim.view" then T.wait("its window", function() return T.state(id).window end, timeout) end
   return id
 end
 
@@ -232,7 +232,7 @@ function T.open(bundled)
   local result = T.json("do", "-s", T.sid, "-b", T.anchor, "open_project", "root=" .. T.root,
     "clean=" .. tostring(not bundled), "--json")
   result = result.result or result
-  T.resize(result.tree, 40, 16)
+  if result.tree then T.resize(result.tree, 40, 16) end
   T.resize(result.view, bundled and 120 or 60, bundled and 30 or 12)
   T.wait("the editor", function() return T.state(result.view).window end, bundled and 80000 or 10000)
   return result
