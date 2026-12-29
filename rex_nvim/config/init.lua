@@ -22,7 +22,7 @@ local plugins = {}
 for _, repository in ipairs({
   "folke/snacks.nvim", "folke/which-key.nvim", "folke/flash.nvim", "nvim-mini/mini.nvim",
   "neovim/nvim-lspconfig", "mason-org/mason.nvim", "nvim-treesitter/nvim-treesitter",
-  "stevearc/conform.nvim", "mfussenegger/nvim-lint", "lewis6991/gitsigns.nvim", "nvim-lua/plenary.nvim",
+  "stevearc/conform.nvim", "lewis6991/gitsigns.nvim", "stevearc/aerial.nvim", "nvim-lua/plenary.nvim",
 }) do
   plugins[#plugins + 1] = { src = "https://github.com/" .. repository }
 end
@@ -98,9 +98,25 @@ require("neo-tree").setup({
   event_handlers = { { event = "file_open_requested", handler = rex.tree_open } },
 })
 
-function rex.show_tree()
-  require("neo-tree.command").execute({ source = "filesystem", position = "current", dir = vim.uv.cwd() })
-end
+require("aerial").setup({
+  attach_mode = "global", layout = { resize_to_content = false },
+  ignore = { wintypes = false }, -- a pane counts as a floating window
+  keymaps = { ["q"] = function() vim.cmd.close() end, ["<leader>q"] = "<nop>" },
+  post_jump_cmd = "normal! ^zvzz",
+  -- Anywhere on the line of a symbol is at the symbol, not only from its name on.
+  post_parse_symbol = function(_, item)
+    if item.selection_range then item.selection_range.col = 0 end
+    return true
+  end,
+})
+
+-- Each fills the current window, which is a new pane. previous is the one before it.
+rex.sidebars = {
+  tree = function()
+    require("neo-tree.command").execute({ source = "filesystem", position = "current", dir = vim.uv.cwd() })
+  end,
+  outline = function(win, previous) require("aerial").open_in_win(win, previous) end,
+}
 
 -- Neo-tree's follow_current_file only follows side splits, not position=current.
 -- Target this exact window: other Rex tabs can have their own trees.
@@ -175,23 +191,10 @@ require("conform").setup({
   end,
 })
 
-local lint = require("lint")
-lint.linters_by_ft = { sh = { "shellcheck" }, markdown = { "markdownlint-cli2" }, dockerfile = { "hadolint" } }
-
 local group = vim.api.nvim_create_augroup("RexConfig", { clear = true })
 local function on(event, callback, pattern)
   vim.api.nvim_create_autocmd(event, { group = group, callback = callback, pattern = pattern })
 end
-
-on({ "BufWritePost", "BufReadPost" }, function()
-  local names = vim.tbl_filter(function(name)
-    local linter = lint.linters[name]
-    linter = type(linter) == "function" and linter() or linter
-    local command = linter and linter.cmd
-    return type(command) == "string" and vim.fn.executable(command) == 1
-  end, lint.linters_by_ft[vim.bo.filetype] or {})
-  if #names > 0 then lint.try_lint(names) end
-end)
 
 -- Highlight with tree-sitter, fetching a parser the first time it is needed.
 local requested = {}
@@ -200,11 +203,13 @@ local function highlight(buf)
   local language = vim.treesitter.language.get_lang(vim.bo[buf].filetype)
   if not language or requested[language] or vim.fn.executable("tree-sitter") == 0 then return end
   local parsers = require("nvim-treesitter")
+  -- Its progress would wrap in a narrow pane and ask for Enter. Errors still show.
+  pcall(function() require("nvim-treesitter.log").Logger.info = function() end end)
   if not vim.tbl_contains(parsers.get_available(), language) then return end
   requested[language] = true
   parsers.install(language):await(vim.schedule_wrap(function()
     if vim.api.nvim_buf_is_valid(buf) then pcall(vim.treesitter.start, buf) end
-    vim.api.nvim_exec_autocmds("User", { pattern = "RexParser" })
+    pcall(require("aerial").refetch_symbols, buf)
   end))
 end
 on("FileType", function(ev) highlight(ev.buf) end)

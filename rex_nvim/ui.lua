@@ -149,20 +149,8 @@ local function dispatch(req, view)
     feed(req)
   elseif req.mouse then
     mouse(view, req.mouse)
-  elseif req.paste or req.data then
-    local text = req.paste
-    if req.data then
-      local ok, decoded = pcall(vim.base64.decode, req.data)
-      if not ok then return end
-      text = decoded
-    end
-    if req.at then
-      local point = { x = req.at.x + 1, y = req.at.y + 1, button = "left", kind = "press" }
-      mouse(view, point)
-      point.kind = "release"
-      mouse(view, point)
-    end
-    notify("nvim_paste", text, true, -1)
+  elseif req.paste then
+    notify("nvim_paste", req.paste, true, -1)
   end
 end
 
@@ -184,7 +172,7 @@ local function drain()
       view.width, view.height = req.width, req.height
       if focused == req.id then fit(view) end
     end
-    local is_input = req.key or req.mouse or req.paste or req.data
+    local is_input = req.key or req.mouse or req.paste
     local refocus = (req.focus or is_input) and focused ~= req.id
     if is_input and view and not refocus then
       dispatch(req, view)

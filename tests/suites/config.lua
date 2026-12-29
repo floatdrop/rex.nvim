@@ -94,10 +94,9 @@ T.ex(view, "edit tool.lua")
 T.wait("the file", function() return T.state(view).path == T.root .. "/tool.lua" end)
 T.key(view, "space", "c", "s")
 local outline = T.new_block("nvim.outline", {}, 40, 10)
-T.wait("the functions", function()
-  local rows = T.state(outline).rows
-  return #rows == 2 and rows[1].name == "helper" and rows[2].name == "run"
-end)
+T.shows(outline, "helper")
+T.shows(outline, "run")
+assert(not T.screen(outline):find("value", 1, true), T.screen(outline))
 T.key(outline, "q")
 T.wait("the outline to close", function() return #T.blocks("nvim.outline") == 0 end)
 T.ex(view, "edit lib/needle.lua")

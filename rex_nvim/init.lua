@@ -12,7 +12,7 @@ end
 
 -- The bridge goes away with the last pane. Neovim itself keeps running.
 local function release(editor)
-  if editor.tree or next(editor.views) then return end
+  if editor.tree or editor.outline or next(editor.views) then return end
   editor.stopped = true
   if editor.process then editor.process:close_stdin() end
 end
@@ -36,7 +36,7 @@ end
 local function attach(view)
   local options, state = view.options, view.state
   send(view, {
-    attach = true, tree = view.cache.editor.tree == view or nil,
+    attach = true, sidebar = view.cache.sidebar,
     path = state.path or options.path, cursor = state.cursor or options.cursor,
     pid = options.pid, buffer = not state.path and options.buffer or nil, window = options.window,
     token = options.token, layer = options.token ~= nil or nil,
@@ -72,19 +72,9 @@ local function style(spec)
   return rex.tui.style(spec)
 end
 
-local function set_theme(editor, theme)
-  editor.theme = {
-    file = style { fg = theme.fg, bg = theme.bg }, directory = style { fg = theme.directory, bg = theme.bg },
-    selected = style { fg = theme.fg, bg = theme.selected, bold = true },
-    type = style { fg = theme.type or theme.fg, bg = theme.bg }, callable = style { fg = theme.accent, bg = theme.bg },
-    ignored = style { fg = theme.dim, bg = theme.bg }, status = style { fg = theme.dim, bg = theme.status },
-  }
-  redraw(editor)
-end
-
 local function show(view, frame)
   local state = frame.state
-  if state and view == view.cache.editor.tree then
+  if state and view.cache.sidebar then
     state.root = view.options.root
   elseif state and not state.layer then
     if state.path ~= view.state.path then view.state.path = state.path end
@@ -94,11 +84,7 @@ local function show(view, frame)
       view:set_title(title)
     end
     view.state.cursor = state.cursor
-    local editor = view.cache.editor
-    if state.active then
-      editor.active, editor.position = view.id, { buffer = state.buffer, line = state.cursor[1] }
-      if editor.outline then editor.outline.cache.follow(editor.outline) end
-    end
+    if state.active then view.cache.editor.active = view.id end
   end
   for key, spec in pairs(frame.styles or {}) do frame.styles[key] = style(spec) end
   view.cache.frame = frame
@@ -106,7 +92,9 @@ local function show(view, frame)
 end
 
 local function pane(editor, id)
-  if editor.tree and editor.tree.id == id then return editor.tree end
+  for _, sidebar in pairs({ editor.tree, editor.outline }) do
+    if sidebar.id == id then return sidebar end
+  end
   return editor.views[id]
 end
 
@@ -121,30 +109,16 @@ local function project(sidebar, request)
     return ok, why
   end
   -- A project tab can be down to just the tree after :q.
-  if not target then request.ratio = 0.2 end
+  if not target then request.ratio = layout.side end
   return layout.open(session, sidebar.options.editor_id, target and target.id or sidebar.id, request)
 end
 
 local function receive(editor, line)
   local frame = rex.json.decode(line)
   if not frame then return end
-  if frame.shortcuts then
-    editor.shortcuts = {}
-    for _, key in ipairs(frame.shortcuts) do
-      editor.shortcuts[key] = true
-      if key:sub(1, 1) == " " then
-        for i = 1, #key - 1 do editor.shortcuts[key:sub(1, i)] = false end
-      end
-    end
-  end
-  if frame.theme then return set_theme(editor, frame.theme) end
   if frame.progress or frame.notice then
     editor.progress, editor.notice = frame.progress, frame.notice or editor.notice
     return redraw(editor)
-  end
-  if frame.outline then
-    if editor.outline then editor.outline.cache.receive(editor.outline, frame.outline) end
-    return
   end
   local view = pane(editor, frame.id)
   if not view then return end
@@ -154,7 +128,7 @@ local function receive(editor, line)
       if err then send(view, { error = tostring(err) }) end
     end)
   elseif frame.close then
-    if view == editor.tree or not editor.shell then return view:close() end
+    if view.cache.sidebar or not editor.shell then return view:close() end
     view:after(0, function()
       layout.restore(editor, view.id)
       view:close()
@@ -238,7 +212,7 @@ local function supervise(editor, options)
     editor.pending = {}
     if failures > 3 then return err end
     if editor.tree then attach(editor.tree) end
-    if editor.outline then editor.outline.cache.watch(editor.outline) end
+    if editor.outline then attach(editor.outline) end
     for _, view in pairs(editor.views) do attach(view) end
   end
 end
@@ -291,30 +265,6 @@ local view_type = {
     },
   },
   methods = {
-    drop = {
-      args = {
-        type = "object", properties = { at = { type = "object" }, items = { type = "array" } },
-        required = { "items" },
-      },
-      run = function(self, args)
-        local elsewhere
-        for _, item in ipairs(args.items) do
-          if item.kind == "data" then
-            if item.mime == "text/plain" and item.data then send(self, { data = item.data, at = args.at }) end
-          else
-            -- Rex supplies a path only for items on this host.
-            local info = item.path and item.path:sub(1, 1) == "/" and rex.fs.stat(item.path)
-            if not info then elsewhere = true
-            elseif info.kind == "file" then send(self, { path = item.path }) end
-          end
-        end
-        if elsewhere then
-          send(self, { error = "That file is on another computer. Use the Rex file browser to upload it." })
-        end
-        layout.focus(self.cache.editor.session, self.id)
-        return {}
-      end,
-    },
     open = {
       description = "Go to a pane that shows this project, and open the file at path in it if given. "
         .. "Returns nothing if this is another project or no pane shows it. With review, the same for a review.",
@@ -364,7 +314,7 @@ local view_type = {
   end,
   close = function(self)
     local editor = self.cache.editor
-    if editor.tree == self then editor.tree = nil end
+    if editor[self.cache.sidebar] == self then editor[self.cache.sidebar] = nil end
     editor.views[self.id] = nil
     send(self, { close = true })
     release(editor)
@@ -410,24 +360,26 @@ local view_type = {
 
 rex.block_type(view_type)
 
--- Neo-tree is an external Neovim window like a file pane. Keep its Rex
--- identity distinct so it never counts as an open file when returning to a shell.
-rex.block_type {
-  name = "dev.floatdrop.rex.nvim.tree",
-  title = "rex.nvim files",
-  options = {
-    type = "object", required = { "root", "editor_id", "session_id" },
-    properties = { root = { type = "string" }, editor_id = { type = "string" }, session_id = { type = "string" } },
-  },
-  create = function(self)
-    local editor = editor_for(self.options.editor_id)
-    self.cache.editor, editor.tree = editor, self
-    self:set_title("\243\176\137\139 " .. (self.options.root:match("[^/]+$") or "/"))
-    attach(self)
-  end,
-  methods = { state = view_type.methods.state },
-  close = view_type.close, key = view_type.key, on = view_type.on, draw = view_type.draw,
-}
+-- The sidebars are external Neovim windows like a file pane. Keep their Rex
+-- identity distinct so they never count as an open file when returning to a shell.
+for kind, title in pairs({ tree = "\243\176\137\139 %s", outline = "\238\173\155 Outline" }) do
+  rex.block_type {
+    name = "dev.floatdrop.rex.nvim." .. kind,
+    title = "rex.nvim " .. kind,
+    options = {
+      type = "object", required = { "root", "editor_id", "session_id" },
+      properties = { root = { type = "string" }, editor_id = { type = "string" }, session_id = { type = "string" } },
+    },
+    create = function(self)
+      local editor = editor_for(self.options.editor_id)
+      self.cache.editor, self.cache.sidebar, editor[kind] = editor, kind, self
+      self:set_title(title:format(self.options.root:match("[^/]+$") or "/"))
+      attach(self)
+    end,
+    methods = { state = view_type.methods.state },
+    close = view_type.close, key = view_type.key, on = view_type.on, draw = view_type.draw,
+  }
+end
 
 -- Rex keeps a closed pane for undo without telling it. It is in no window then.
 local function track(editor, placed, focused)
@@ -449,8 +401,7 @@ local function track(editor, placed, focused)
       if layer and not layers[layer] then pane:close() end
     end
   end
-  local ours = pane(editor, focused) or editor.outline and editor.outline.id == focused
-  if editor.outline and editor.outline.id ~= focused then editor.outline.cache.prefix = nil end
+  local ours = pane(editor, focused)
   editor.focus_layer = ours and placed[focused]
   if visible ~= (editor.visible or false) then tell(editor, { hidden = not visible, global = true }) end
   editor.visible = visible
@@ -476,6 +427,3 @@ rex.on("session_view_changed", function(ctx)
     end
   end
 end)
-
-local plugin = { editor_for = editor_for, send = send, project = project }
-require("rex_nvim.outline")(plugin)

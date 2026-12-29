@@ -82,14 +82,11 @@ end
 local function theme()
   local fg, bg = hl("Normal", "fg") or vim.o.termguicolors and "#d0d0d0" or nil, hl("Normal", "bg")
   return {
-    fg = fg, bg = bg, on_accent = bg or vim.o.termguicolors and "#000000" or 16,
+    fg = fg, on_accent = bg or vim.o.termguicolors and "#000000" or 16,
     status = hl("StatusLine", "bg") or hl("CursorLine", "bg") or bg,
-    selected = hl("Visual", "bg") or hl("CursorLine", "bg"),
-    directory = hl("Directory", "fg") or fg, dim = hl("Comment", "fg") or fg,
-    accent = hl("Function", "fg") or fg, type = hl("Type", "fg") or fg, insert = hl("String", "fg") or fg,
-    visual = hl("Statement", "fg") or fg, error = hl("DiagnosticError", "fg") or fg,
-    warn = hl("DiagnosticWarn", "fg") or fg,
-    changed = hl("Changed", "fg") or fg,
+    dim = hl("Comment", "fg") or fg, accent = hl("Function", "fg") or fg, insert = hl("String", "fg") or fg,
+    visual = hl("Statement", "fg") or fg, changed = hl("Changed", "fg") or fg,
+    error = hl("DiagnosticError", "fg") or fg, warn = hl("DiagnosticWarn", "fg") or fg,
   }
 end
 
@@ -99,6 +96,8 @@ local mode_names = {
   c = "COMMAND", R = "REPLACE", s = "SELECT", S = "SELECT", t = "TERMINAL",
 }
 
+local sidebar_names = { ["neo-tree"] = "Files", aerial = "Outline" }
+
 local function status(win, buf, is_active)
   local c, left, right = colors, {}, {}
   local mode = api.nvim_get_mode().mode:sub(1, 1)
@@ -107,7 +106,7 @@ local function status(win, buf, is_active)
   local name = api.nvim_buf_get_name(buf)
   local label = review and review.label(buf) or name == "" and "Untitled" or fn.fnamemodify(name, ":~:.")
   if vim.bo[buf].buftype == "quickfix" then label = vim.w[win].quickfix_title or "Quickfix" end
-  if vim.bo[buf].filetype == "neo-tree" then label = "Files" end
+  label = sidebar_names[vim.bo[buf].filetype] or label
   local color = c.dim
   if is_active then color = c.fg end -- which can be nil, the theme's own
   left[#left + 1] = { " " .. label, color }
@@ -149,10 +148,10 @@ local function publish()
   if active and views[active] then views[active].used = vim.uv.now() end
   for id, view in pairs(views) do
     if valid(view.win) then
-      -- codediff.nvim arranges its windows itself, but here the panes decide.
+      -- codediff.nvim and aerial.nvim size windows themselves, but here the panes decide.
       local resized = view.width and not view.layer
         and (api.nvim_win_get_width(view.win) ~= view.width or api.nvim_win_get_height(view.win) ~= view.height)
-      if review and resized then fit(view) end
+      if (review or view.sidebar) and resized then fit(view) end
       local buf = api.nvim_win_get_buf(view.win)
       local state = {
         pid = pid, window = view.win, buffer = buf, path = api.nvim_buf_get_name(buf),
@@ -173,7 +172,7 @@ local function publish()
   local path = file and file.state and file.state.buftype == "" and file.state.path
   if path and path ~= "" and M.reveal_file then
     for _, tree in pairs(views) do
-      if tree.tree and tree.chan == file.chan and tree.followed ~= path and valid(tree.win) then
+      if tree.sidebar == "tree" and tree.chan == file.chan and tree.followed ~= path and valid(tree.win) then
         tree.followed = path
         M.reveal_file(tree.win, path)
       end
@@ -253,14 +252,20 @@ local function next_buffer()
   return api.nvim_create_buf(true, false)
 end
 
--- The window of a pane that closed with its tab, or while no bridge listened.
-local function abandoned()
+-- The file pane that was used last, of those with a bridge or of those without.
+local function latest(connected)
   local found
   for id, view in pairs(views) do
-    if not bridges[view.chan] and not view.layer and not view.tree and valid(view.win) then
+    if (bridges[view.chan] or false) == connected and not view.layer and not view.sidebar and valid(view.win) then
       if not found or (view.used or 0) > (views[found].used or 0) then found = id end
     end
   end
+  return found
+end
+
+-- The window of a pane that closed with its tab, or while no bridge listened.
+local function abandoned()
+  local found = latest(false)
   if not found then return end
   local view = views[found]
   forget(found)
@@ -274,14 +279,14 @@ local function attach(req)
   if view and valid(view.win) then
     view.chan, view.state = req.chan, nil
     fit(view, req.width, req.height)
-  elseif req.tree then
-    if not M.show_tree then
+  elseif req.sidebar then
+    if not M.sidebars then
       -- The plugins could not be installed. Leave the editor usable on its own.
       notify(req.chan, "close", id)
       return
     end
-    view = { win = open_window(scratch(), req.width, req.height - 1), tree = true }
-    M.show_tree()
+    view = { win = open_window(scratch(), req.width, req.height - 1), sidebar = req.sidebar }
+    M.sidebars[req.sidebar](view.win, previous)
   elseif req.token then
     if not (same and layers[req.token]) then
       notify(req.chan, "close", id)
@@ -305,8 +310,9 @@ local function attach(req)
   view.chan = req.chan
   views[id], by_win[view.win] = view, id
   if not view.layer then view.width, view.height = req.width, math.max(1, req.height - 1) end
-  -- On launch and reconnect the tree can arrive after the file.
-  if view.tree and by_win[previous] and valid(previous) then
+  -- On launch and reconnect a sidebar can arrive after the file. If a person
+  -- asked for it, Rex gives it the focus.
+  if view.sidebar and by_win[previous] and valid(previous) then
     api.nvim_set_current_win(previous)
     return
   end
@@ -441,7 +447,7 @@ end
 -- belonging to other Rex tabs and sessions, and those kept for undo.
 function M.tree_open(event)
   local id = by_win[event.state.winid]
-  if not id or not views[id].tree then return end
+  if not id then return end
   local kinds = { split = "below", vsplit = "right", tabnew = "tab" }
   tell(id, { project = { path = event.path, kind = kinds[event.open_cmd] } })
   return { handled = true }
@@ -449,18 +455,19 @@ end
 
 function M.project(shortcut)
   local id = current_view()
-  if id and views[id].tree then
+  if id and views[id].sidebar then
     tell(id, { project = { shortcut = shortcut } })
   else
     M.shortcuts[shortcut]()
   end
 end
 
-function M.tree()
-  if not M.show_tree then return vim.notify("Neo-tree is not available", vim.log.levels.WARN) end
-  return layout({ kind = "tree" })
+local function sidebar(kind)
+  if M.sidebars then return layout({ kind = kind }) end
+  vim.notify("The " .. kind .. " needs the plugins of rex.nvim", vim.log.levels.WARN)
 end
-function M.outline() return layout({ kind = "outline" }) end
+function M.tree() return sidebar("tree") end
+function M.outline() return sidebar("outline") end
 function M.zoom() return layout({ kind = "zoom" }) end
 ---@param direction "left"|"right"|"up"|"down"
 function M.navigate(direction) return layout({ kind = "navigate", direction = direction }) end
@@ -554,34 +561,6 @@ vim.g.clipboard = {
 
 -- Requests from the bridge ---------------------------------------------------
 
-local symbols = dofile(dir .. "/symbols.lua") {
-  send = function(data) broadcast("send", data) end,
-  buffer = function()
-    local view = active and views[active]
-    local buf = view and not view.layer and not view.tree and valid(view.win) and api.nvim_win_get_buf(view.win)
-    return buf and vim.bo[buf].buftype == "" and buf or nil
-  end,
-  show = function(buf)
-    local id, fallback
-    for other, view in pairs(views) do
-      if not view.layer and not view.tree and valid(view.win) then
-        if not fallback or other == active then fallback = other end
-        if api.nvim_win_get_buf(view.win) == buf then
-          id = other
-          if other == active then break end
-        end
-      end
-    end
-    id = id or fallback
-    if not id then return false end
-    api.nvim_set_current_win(views[id].win)
-    if api.nvim_get_current_buf() ~= buf then api.nvim_win_set_buf(0, buf) end
-    active, announced = id, id
-    tell(id, { focus = true })
-    return true
-  end,
-}
-
 local closing = dofile(dir .. "/closing.lua") {
   review = M.reviewing,
   edit = function(path)
@@ -615,10 +594,6 @@ local function prune()
   end
 end
 
-local function initial()
-  return { theme = colors, shortcuts = vim.tbl_keys(M.shortcuts) }
-end
-
 function M.connect(chan, info)
   for other in pairs(bridges) do
     if not next(api.nvim_get_chan_info(other)) then bridges[other] = nil end
@@ -633,7 +608,6 @@ function M.connect(chan, info)
     if progress then notify(chan, "send", { progress = progress }) end
     return false
   end
-  notify(chan, "send", initial())
   vim.defer_fn(prune, 10000)
   return true
 end
@@ -646,8 +620,6 @@ function M.request(chan, req)
     if req.token and views[id] then opening = id end
   elseif req.hidden ~= nil then
     closing.hidden(chan, req.hidden)
-  elseif req.outline then
-    symbols(req.outline)
   elseif req.review then
     review.asked(vim.json.decode(req.review))
   elseif req.error then
@@ -683,7 +655,7 @@ function M.request(chan, req)
     M.shortcuts[req.shortcut]()
   elseif req.focus and valid(view.win) and (req.input or not opening or opening == id) then
     -- A floating window, such as a picker, belongs to the pane it opened in.
-    if view.tree and active ~= id then vim.cmd.stopinsert() end
+    if view.sidebar and active ~= id then vim.cmd.stopinsert() end
     if not (active == id and floating(api.nvim_get_current_win())) then api.nvim_set_current_win(view.win) end
     active, announced = id, id
   end
@@ -724,7 +696,6 @@ else on("OptionSet", function() changed() end, { pattern = "modified" }) end
 on("User", function() changed() end, { pattern = "GitSignsUpdate" })
 local function recolor()
   colors = theme()
-  broadcast("send", { theme = colors })
   changed()
 end
 on("ColorScheme", recolor)
@@ -743,7 +714,7 @@ on("WinEnter", function()
   -- Closing a pane can land in the hidden window. Continue in a visible one.
   vim.schedule(function()
     if api.nvim_get_current_win() ~= base then return end
-    local id = active and views[active] and active or next(views)
+    local id = active and views[active] and active or latest(true) or next(views)
     if id and valid(views[id].win) then api.nvim_set_current_win(views[id].win) end
   end)
 end)
@@ -818,7 +789,6 @@ on("VimEnter", function()
   vim.o.showmode, vim.o.showcmd, vim.o.ruler = false, false, false
   vim.schedule(function()
     colors = theme()
-    broadcast("send", initial())
     broadcast("ready")
   end)
 end, { once = true, nested = true }) -- nested: recovered files need their own events

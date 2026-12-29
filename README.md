@@ -78,7 +78,7 @@ In Neo-tree, `Space` is the leader. Use `Enter` to expand a folder.
 | `y`, `x`, `p` | Copy, cut, paste |
 | `H`, `R`, `?`, `q` | Toggle hidden files, refresh, show all keys, close the tree |
 
-The outline lists the functions, types and headings of the file and follows the cursor. In it, `Enter` or a click goes to a symbol, `h` and `l` fold, `a` also shows fields and variables, and `q` closes it.
+The outline lists the functions, types and headings of the file and follows the cursor. In it, `Enter` or a double click goes to a symbol, `h` and `l` fold, `?` shows all keys, and `q` closes it. It is [aerial.nvim](https://github.com/stevearc/aerial.nvim).
 
 ## Review what an agent wrote
 
@@ -136,8 +136,8 @@ require("rex_nvim") { keys = false, nvim = "/path/to/nvim" }
 
 ## Limits
 
-- Neo-tree does not support Rex drag-and-drop. Use `x` or `y`, then `p` to move or copy files. Use the Rex file browser for uploads. You can still drop local files and text on editor panes.
-- A clean project (`clean=true`) or a failed plugin download leaves you with the editor only, without Neo-tree.
+- Files cannot be dragged into or out of the tree and the editor. In the tree, use `x` or `y`, then `p` to move or copy files. Use the Rex file browser for uploads.
+- A clean project (`clean=true`) or a failed plugin download leaves you with the editor only, without the tree and the outline.
 - Developed on macOS. Linux and remote hosts are not tested yet.
 - Rex's plugin API is experimental and may change between releases.
 

@@ -42,42 +42,15 @@ function events.hl_attr_define(id, rgb, terminal)
   attributes[id] = { [true] = rgb, [false] = terminal }
 end
 
--- Neovim leaves it to the UI to mix a window that has 'winblend' with what is
--- below it. A mixed cell gets a key that style() resolves for the frame.
-local mixes = {}
-
-local function mix(top, below)
-  local attribute = attributes[top[2]]
-  local amount = attribute and attribute[true].blend or 0
-  if amount == 0 then return top end
-  local through = top[1] == " "
-  -- Numbers cannot be mixed, but what is below can still show.
-  if not full_color then return through and below or top end
-  local key = ("(%s %s %s)"):format(top[2], below[2], through)
-  mixes[key] = mixes[key] or { top = top[2], below = below[2], through = through, amount = amount / 100 }
-  return { through and below[1] or top[1], key }
+-- Neovim leaves it to the UI to draw a window with 'winblend'. What is below
+-- shows through the blanks of a backdrop. A popup that is only slightly
+-- transparent would be hard to read that way, so it is not transparent at all.
+local function see_through(cell)
+  local attribute = cell[1] == " " and attributes[cell[2]]
+  return attribute and (attribute[true].blend or 0) >= 50
 end
 
-local function blend(amount, below, top)
-  if not (below and top) then return top or below end
-  local a, b, out = tonumber(below:sub(2), 16), tonumber(top:sub(2), 16), 0
-  for shift = 16, 0, -8 do
-    local x, y = bit.band(bit.rshift(a, shift), 255), bit.band(bit.rshift(b, shift), 255)
-    out = out * 256 + math.floor(x * amount + y * (1 - amount) + 0.5)
-  end
-  return ("#%06x"):format(out)
-end
-
-local style
-function style(id)
-  local mixed = mixes[id]
-  if mixed then
-    local top, below = style(mixed.top), style(mixed.below)
-    local result = mixed.through and below or top
-    if mixed.through then result.fg = blend(mixed.amount, below.fg, top.bg) end
-    result.bg = blend(mixed.amount, below.bg, top.bg)
-    return result
-  end
+local function style(id)
   local rgb = attributes[id] and attributes[id][full_color] or {}
   local fg = color(rgb.foreground) or full_color and foreground or nil
   local bg = color(rgb.background) or full_color and background or nil
@@ -291,7 +264,6 @@ function screen.render(id, view)
   local width, height = view.width, view.height
   local frame = { id = id, state = state, lines = {}, styles = {} }
   local canvas = {}
-  mixes = {}
   for y = 0, height - 1 do canvas[y] = {} end
   state.grid = nil
   local prompt = false
@@ -305,19 +277,21 @@ function screen.render(id, view)
     for y = math.max(0, -top), math.min(grid.height, height - top) - 1 do
       local row, dst = grid.rows[y] or {}, canvas[top + y]
       for x = math.max(0, -left), math.min(grid.width, width - left) - 1 do
-        dst[left + x] = mix(row[x] or blank, dst[left + x] or blank)
+        local cell = row[x] or blank
+        if not see_through(cell) then dst[left + x] = cell end
       end
     end
     if state.active and cursor and cursor.id == grid.id then
       local x, y = left + cursor.x, top + cursor.y
-      if x >= 0 and x < width and y >= 0 and y < height then
-        local cell = canvas[y][x] or blank
-        frame.cursor = { x + 1, y + 1, cell[1] ~= "" and cell[1] or " " }
-        frame.styles.cursor = cursor_style(state.status)
-      end
+      if x >= 0 and x < width and y >= 0 and y < height then frame.cursor = { x + 1, y + 1 } end
     end
   end
   if not state.grid and not state.base then return end
+  if frame.cursor then
+    local cell = canvas[frame.cursor[2] - 1][frame.cursor[1] - 1] or blank
+    frame.cursor[3] = cell[1] ~= "" and cell[1] or " "
+    frame.styles.cursor = cursor_style(state.status)
+  end
   for y = 0, height - 1 do
     frame.lines[y + 1] = runs(canvas[y], width, frame.styles)
   end

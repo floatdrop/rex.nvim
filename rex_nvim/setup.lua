@@ -13,6 +13,14 @@ local function find_nvim()
   error("rex.nvim: Neovim not found. Pass its path: require('rex_nvim') { nvim = '/path/to/nvim' }", 0)
 end
 
+-- Rex.app starts its server with a short PATH that does not have its own rex.
+-- "Current" follows the release channel.
+local function find_rex()
+  local mac = rex.fs.home_dir() .. "/Library/Application Support/com.superlogical.rex/"
+    .. "RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+  return rex.fs.exists(mac) and mac or "rex"
+end
+
 -- Changes with the source files. Rex restarts a plugin whose command changed,
 -- so "rex config reload" is enough after an update.
 local function version()
@@ -30,6 +38,11 @@ local function ask(ctx, block, method, args)
   })
   result = result and (result.result or result)
   return type(result) == "table" and result or nil, err
+end
+
+local function blocks(ctx)
+  local result = rex.call("session.list_blocks", { session_id = ctx.session_id })
+  return result and result.blocks or {}
 end
 
 -- Where the program in the focused pane is. "pwd" would only know what a shell
@@ -68,8 +81,7 @@ end
 -- The app that shows the calling pane, and the tab that a pane is in.
 local function app_of(ctx, view)
   local app, window
-  local result = rex.call("session.list_blocks", { session_id = ctx.session_id })
-  for _, block in ipairs(result and result.blocks or {}) do
+  for _, block in ipairs(blocks(ctx)) do
     if block.block_id == ctx.block_id then app = block.owner end
     if block.block_id == view then window = block.window_id end
   end
@@ -129,8 +141,7 @@ end
 
 -- Go to the tab that already shows the project in this session, if there is one.
 local function reopen(ctx, root, file, review, clean)
-  local result = rex.call("session.list_blocks", { session_id = ctx.session_id })
-  for _, block in ipairs(result and result.blocks or {}) do
+  for _, block in ipairs(blocks(ctx)) do
     if block.flavor == "dev.floatdrop.rex.nvim.view" then
       local shown = ask(ctx, block.block_id, "open", { root = root, path = file, review = review, clean = clean })
       if shown and shown.view then
@@ -148,8 +159,7 @@ local shared_keys = {
 }
 
 local function in_editor(ctx, key)
-  local result = ctx.block_id and rex.call("session.list_blocks", { session_id = ctx.session_id })
-  for _, block in ipairs(result and result.blocks or {}) do
+  for _, block in ipairs(blocks(ctx)) do
     if block.block_id == ctx.block_id then
       local pane = block.flavor:match("^dev%.floatdrop%.rex%.nvim%.(.+)$")
       return pane == "view" or key.project and (pane == "tree" or pane == "outline")
@@ -243,9 +253,15 @@ end
 return function(options)
   options = options or {}
   if options.keys ~= false then share_keys() end
+  -- Rex has no public way yet to run a block plugin that is written in Lua. Its
+  -- address is only known to the process that it starts, hence the shell.
   rex.plugin {
     name = "rex.nvim",
-    command = { options.nvim or find_nvim(), "--clean", "-i", "NONE", "-l", dir .. "/host.lua", version(), options.rex },
+    command = {
+      "/bin/sh", "-c", 'exec "$REX_NVIM_REX" __internal lua-plugin --root "$1" --file "$2" --endpoint "$REX_SERVER"',
+      "rex.nvim", dir:match("^(.*)/"), dir .. "/init.lua", version(),
+    },
+    env = { REX_NVIM_BINARY = options.nvim or find_nvim(), REX_NVIM_REX = options.rex or find_rex() },
   }
 
   local flavor = "dev.floatdrop.rex.nvim."

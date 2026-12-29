@@ -96,7 +96,14 @@ T.wait("a transparent window", function() return T.screen(a):find("veil", 1, tru
 T.equal(T.screen(a):match("^[^\n]+"), before:match("^[^\n]+"), "Text shows through a transparent window")
 T.lua("vim.api.nvim_win_close(_G.veil, true)")
 T.wait("it to close", function() return not T.screen(a):find("veil", 1, true) end)
-T.pass("transparent windows let the text below show")
+T.lua([[local buf = vim.api.nvim_create_buf(false, true)
+  _G.note = vim.api.nvim_open_win(buf, false, { relative = "editor", row = 0, col = 0, width = 20, height = 1, style = "minimal", border = "none" })
+  vim.wo[_G.note].winblend = 5
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "a b" })]])
+T.wait("a readable popup", function() return vim.trim(T.screen(a):match("^[^\n]*"):sub(1, 20)) == "a b" end)
+T.lua("vim.api.nvim_win_close(_G.note, true)")
+T.wait("it to close", function() return not T.screen(a):find("^a b") end)
+T.pass("the text below shows through a backdrop, but not through a popup")
 
 local function mouse(id, action, x, y)
   T.cli("api", "call", "-s", T.sid, "block.event", vim.json.encode({
@@ -108,14 +115,7 @@ mouse(a, "motion", 5, 1)
 T.wait("a selection", function() return T.state(a).mode == "v" end)
 mouse(a, "release", 5, 1)
 T.key(a, "escape")
-T.call(a, "drop", { at = { x = 2, y = 1 }, items = {
-  { kind = "data", mime = "text/plain", data = vim.base64.encode("DROP") } } })
-T.wait("dropped text", function() return T.screen(a):match("^[^\n]*\n[^\n]*DROP") end)
-T.key(a, "u")
-T.wait("undo", function() return not T.state(a).modified end)
-T.call(b, "drop", { items = { { kind = "file", path = other } } })
-T.wait("a dropped file", function() return T.state(b).path == other end)
-T.pass("mouse, text drops and file drops")
+T.pass("mouse")
 
 local events = {}
 local stream = vim.system({ vim.fn.exepath(vim.env.REX or "rex"), "-S", "unix://" .. T.dir .. "/server.sock",

@@ -100,11 +100,18 @@ T.key(outline, "space", "q")
 T.equal(T.focused(), outline, "Unknown shortcuts do not trigger outline actions")
 T.key(outline, "q")
 T.wait("the outline to close", function() return #T.blocks("nvim.outline") == 0 end)
+T.wait("focus on the editor", function() return T.focused() == view end)
 T.pass("Space Space and Cmd-Shift-F from the tree and outline open results in the editor")
 
 -- The prompt is a Neovim float inside the tree, not another Rex pane.
 T.focus(tree)
-T.key(tree, "shift+g", "a")
+-- Neo-tree refreshes when it gets the focus, and puts the cursor back after that.
+T.wait("the last file", function()
+  T.key(tree, "shift+g")
+  vim.wait(80)
+  return T.state(tree).cursor[1] == 6
+end)
+T.key(tree, "a")
 T.wait("create prompt", function() return T.state(tree).mode == "i" end)
 T.type(tree, "created.txt")
 T.key(tree, "enter")

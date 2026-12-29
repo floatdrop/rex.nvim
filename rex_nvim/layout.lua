@@ -1,6 +1,5 @@
-local layout = {}
+local layout = { side = 0.2 } -- the share of a tab that a sidebar gets
 local prefix = "dev.floatdrop.rex.nvim."
-local tree_share = 0.2
 
 -- A long-lived plugin connection owns the panes it creates. Transfer size
 -- negotiation to the displaying client as soon as the layout is ready.
@@ -166,10 +165,10 @@ function layout.from_view(view, request)
     -- so that they can undo it. The one they are asking for now replaces it.
     pane:close()
   end
-  local place = { before = true, ratio = tree_share }
+  local place = { before = true, ratio = layout.side }
   if request.kind == "outline" then
     local below = tree and tab[tree.id] and tab[tree.id] == tab[view.id]
-    place = below and { kind = "below", anchor = tree.id, ratio = 0.55 } or { ratio = 1 - tree_share }
+    place = below and { kind = "below", anchor = tree.id, ratio = 0.55 } or { ratio = 1 - layout.side }
   end
   place.block = rex.layout.block {
     flavor = prefix .. request.kind, options = { root = editor.root, editor_id = id, session_id = session },
