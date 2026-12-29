@@ -18,6 +18,10 @@ local function parked()
   end
 end
 while parked() do rex.wait("session_view_changed") end
+local unsaved = rex.invoke("unsaved_files", { root = project.root })
+if unsaved and unsaved.files ~= "" then
+  print("Unsaved changes in " .. unsaved.files .. " are kept. Run nvim to go back to them.")
+end
 LUA
   fi
   command nvim "$@"

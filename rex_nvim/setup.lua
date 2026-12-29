@@ -253,6 +253,7 @@ end
 return function(options)
   options = options or {}
   if options.keys ~= false then share_keys() end
+  local nvim = options.nvim or find_nvim()
   -- Rex has no public way yet to run a block plugin that is written in Lua. Its
   -- address is only known to the process that it starts, hence the shell.
   rex.plugin {
@@ -261,7 +262,7 @@ return function(options)
       "/bin/sh", "-c", 'exec "$REX_NVIM_REX" __internal lua-plugin --root "$1" --file "$2" --endpoint "$REX_SERVER"',
       "rex.nvim", dir:match("^(.*)/"), dir .. "/init.lua", version(),
     },
-    env = { REX_NVIM_BINARY = options.nvim or find_nvim(), REX_NVIM_REX = options.rex or find_rex() },
+    env = { REX_NVIM_BINARY = nvim, REX_NVIM_REX = options.rex or find_rex() },
   }
 
   local flavor = "dev.floatdrop.rex.nvim."
@@ -382,31 +383,6 @@ return function(options)
   end
 
   rex.action {
-    name = "unsaved_changes",
-    title = "Ask About Unsaved Changes in rex.nvim",
-    description = "rex.nvim runs this when a project with unsaved changes closes.",
-    category = "rex.nvim",
-    args = { root = "string", files = "string", clean = "boolean?", review = "boolean?" },
-    run = function(ctx, args)
-      local items = {
-        { id = "save", title = "Save", subtitle = args.files },
-        { id = "discard", title = "Discard changes" },
-      }
-      if not args.review then items[3] = { id = "reopen", title = "Reopen the project" } end
-      local answer, why = rex.ui.pick {
-        title = "Unsaved changes in " .. (args.root:match("[^/]+$") or "/"), timeout = 600, items = items,
-      }
-      if answer == "reopen" then
-        -- The app can undo the close with all panes in place, if it still has them.
-        local app = app_of(ctx)
-        if app then rex.client.perform { client_id = app, action = "session.undo_close", timeout_ms = 2000 } end
-        open(ctx, { root = args.root, clean = args.clean })
-      end
-      return { answer = answer, why = why }
-    end,
-  }
-
-  rex.action {
     name = "open_project",
     title = "Open Project in rex.nvim",
     description = "Open a tab with the project tree and editor, or go to it if the project is open. "
@@ -415,6 +391,18 @@ return function(options)
     category = "rex.nvim", keywords = "neovim editor ide",
     args = { root = "string?", path = "string?", clean = "boolean?", same_tab = "boolean?" },
     run = open,
+  }
+
+  rex.action {
+    name = "unsaved_files",
+    title = "List Unsaved Files in rex.nvim",
+    description = "The names of files with unsaved changes in the project at root. nvim.sh tells them to the shell.",
+    category = "rex.nvim",
+    args = { root = "string" },
+    run = function(_, args)
+      local result = rex.exec({ nvim, "--clean", "-l", dir .. "/unsaved.lua", args.root }, { timeout = 2 })
+      return { files = result and result.ok and result.stdout or "" }
+    end,
   }
 
   rex.action {

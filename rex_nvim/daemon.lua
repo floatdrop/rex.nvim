@@ -1,6 +1,6 @@
 -- One detached Neovim per project, and one for a review of it. They are not
 -- children of the plugin or the Rex server, so unsaved work, undo history and
--- language servers survive both. The kind is "bundled", "clean" (without the
+-- language servers survive a restart of both. The kind is "bundled", "clean" (without the
 -- bundled configuration) or "review".
 local uv = vim.uv
 local dir = vim.fs.dirname(vim.fs.abspath(debug.getinfo(1, "S").source:sub(2)))
@@ -13,6 +13,8 @@ local function base_path(root, kind)
   vim.fn.mkdir(state, "p", tonumber("700", 8))
   return state .. "/" .. vim.fn.sha256(root .. (kind ~= "bundled" and "\n" .. kind or "")):sub(1, 16)
 end
+
+function daemon.socket(root, kind) return base_path(root, kind) .. ".sock" end
 
 local function try(path)
   local pipe, done, err = assert(uv.new_pipe(false)), false, nil

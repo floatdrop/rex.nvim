@@ -46,7 +46,7 @@ If the project is already open elsewhere, you get a separate view of the same Ne
 
 For a separate project tab, use **Open Project in rex.nvim** in the command palette. It goes to the project if it is already open. With options, several files, a pipe, or outside Rex, `nvim` runs plain Neovim.
 
-When the last view of a project closes with unsaved changes, Rex asks whether to save them, discard them or reopen the project. If you do not answer, the text is back the next time you open the project.
+Closing never asks about unsaved changes. The text and its undo history are back the next time you open the project. `:q!` throws the changes away.
 
 `Space` shows a menu of what can follow it. The most useful ones:
 

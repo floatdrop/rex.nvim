@@ -88,25 +88,6 @@ function T.close_undoable(id)
   end
 end
 
---- Decide the answer to the next question. nil closes it without an answer.
-function T.answer(answer)
-  uv.fs_unlink(dir .. "/question")
-  uv.fs_unlink(dir .. "/answer")
-  if answer then
-    local file = assert(io.open(dir .. "/answer", "w"))
-    file:write(answer)
-    file:close()
-  end
-end
-
-function T.question()
-  local file = io.open(dir .. "/question")
-  if not file then return end
-  local text = file:read("*a")
-  file:close()
-  return text ~= "" and vim.json.decode(text) or nil
-end
-
 --- Show a pane in a stand-in for the app. Returns a function that lists the
 --- actions the app was asked to perform.
 function T.app(id)
@@ -314,14 +295,6 @@ function T.pid(id) return T.state(id).pid end
 function T.alive(pid) return uv.kill(pid, 0) == 0 end
 
 vim.fn.writefile({
-  -- Only the real app can show a question. T.answer sets what a person picks.
-  ('local dir = %q'):format(dir),
-  'rex.ui.pick = function(question)',
-  '  rex.fs.write(dir .. "/question", rex.json.encode(question))',
-  '  local answer = rex.fs.read(dir .. "/answer")',
-  '  if answer then return answer end',
-  '  return nil, "cancelled"',
-  'end',
   ('require("rex_nvim") { nvim = %q, rex = %q }'):format(vim.v.progpath, rex),
 }, dir .. "/init.lua")
 -- Installed as the README says, next to Rex's init.lua.

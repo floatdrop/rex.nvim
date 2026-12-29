@@ -569,6 +569,8 @@ local closing = dofile(dir .. "/closing.lua") {
   end,
 }
 
+M.unsaved = closing.unsaved
+
 if review then
   review = dofile(dir .. "/review.lua") {
     what = review, spread = spread,
