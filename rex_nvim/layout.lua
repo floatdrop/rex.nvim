@@ -15,6 +15,75 @@ function layout.focus(session, id)
   return rex.call("session.focus_block", { session_id = session, block_id = id })
 end
 
+-- Normally we put the shell next to a tile we are about to close. If
+-- the app closed every tile at once, Rex needs a temporary anchor: neither
+-- new_split nor new_window accepts an existing block in its layout.
+local function replacement(session, shell)
+  local blank = rex.layout.block { flavor = "com.superlogical.fs.fs" }
+  local place = shell.beside
+  if place then
+    local result = rex.call("session.new_split", {
+      session_id = session, anchor_id = place.anchor_id, direction = place.direction,
+      side = place.side, ratio = place.ratio, layout = blank,
+    })
+    if result then return result end
+  end
+  return rex.call("session.new_window", {
+    session_id = session, window_label = shell.label, layout = blank, focus = false,
+  })
+end
+
+-- For :q, look for a surviving split before restoring. :qa and the disappearance
+-- of the last view in Rex both return the shell unconditionally. A closed view
+-- kept for undo is still in editor.views, so only count panes in the layout.
+function layout.restore(editor, closing)
+  local shell, session = editor.shell, editor.session
+  if not shell or editor.state.returned or editor.restoring then return end
+  local focused = editor.focus_layer == shell.layer_id
+  local list = rex.call("session.list_blocks", { session_id = session })
+  if not list then return end
+  local anchor, parked
+  for _, block in ipairs(list.blocks or {}) do
+    local id = block.block_id
+    if id == shell.block_id then parked = block.placement == "detached" end
+    if block.layer_id == shell.layer_id then
+      if editor.views[id] then
+        if closing and closing ~= id then return end
+        anchor = id
+      elseif editor.tree and editor.tree.id == id or editor.outline and editor.outline.id == id then
+        anchor = anchor or id
+      end
+    end
+  end
+  if not parked or editor.state.returned or editor.restoring then return end
+  editor.restoring = true
+  local function move(id)
+    return rex.call("session.move_block", {
+      session_id = session, block_id = shell.block_id, anchor_block_id = id,
+    })
+  end
+  local moved, err
+  if anchor then moved = move(anchor) end
+  if not moved then
+    -- The anchor can disappear between list_blocks and move_block.
+    local temporary
+    temporary, err = replacement(session, shell)
+    if temporary then
+      local id = temporary.block_ids[1]
+      moved, err = move(id)
+      rex.call("block.close", { session_id = session, block_id = id })
+    end
+  end
+  if moved then
+    -- An undoable close or :tabedit may outlive this invocation of nvim.
+    editor.state.returned = true
+    if focused then layout.focus(session, shell.block_id) end
+  else
+    rex.log("warn", "rex.nvim: could not restore " .. shell.block_id .. ": " .. tostring(err))
+  end
+  editor.restoring = nil
+end
+
 local function block_for(editor_id, request)
   local terminal = request.terminal
   if terminal then

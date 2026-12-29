@@ -62,8 +62,8 @@ for name in pairs(git) do vim.env[name] = before[name] end
 if not complete then
   rex.notice("rex.nvim could not download its plugins.\n\n"
     .. (failure:match("fatal: ([^\n]+)") or failure:match("No `git` executable") or failure)
-    .. "\n\nTo try again, close this tab and open the project again."
-    .. "\nPress any key to edit without search, completion and the other extras.")
+    .. "\n\nPress any key to edit without search, completion and the other extras."
+    .. "\nTo try again, quit with :qa and reopen the project.")
   return
 end
 

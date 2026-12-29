@@ -25,7 +25,7 @@ T.wait("the reason", function()
   return T.screen(tab.view):find("could not download its plugins", 1, true)
 end, 20000)
 T.shows(tab.view, "127.0.0.1")
-T.shows(tab.view, "close this tab and open the project again")
+T.shows(tab.view, ":qa and reopen the project")
 
 -- The editor still works for editing.
 T.key(tab.view, "x")

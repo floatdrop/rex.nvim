@@ -36,13 +36,17 @@ git -C ~/.config/rex/rex_nvim pull
 rex config reload
 ```
 
-Then close the tabs of open projects and open them again, because their Neovim still runs the old version. To update the Neovim plugins, run `:lua vim.pack.update()` and confirm with `:write`.
+Open a new shell or run `. ~/.config/rex/rex_nvim/nvim.sh` in an existing one. For each open project, save your work, quit with `:qa` and reopen it so its Neovim runs the new version. To update the Neovim plugins, run `:lua vim.pack.update()` and confirm with `:write`.
 
 ## Use
 
-`nvim`, `nvim FILE` and `nvim FOLDER` open the project in its own tab, or go to that tab if it is open. With options or several files, or outside Rex, `nvim` is plain Neovim. **Open Project in rex.nvim** in the command palette does the same as `nvim`.
+`nvim`, `nvim FILE` and `nvim FOLDER` replace the current shell pane with a tiled tree and editor. Other panes stay where they are. Use `:q` to close a split. Closing the last editor pane puts the same shell back in its place, with its working directory and variables intact.
 
-Close the tab when you are done. If something is not saved, Rex asks whether to save it, discard it or reopen the project. If you do not answer, the text is back the next time you open the project.
+If the project is already open elsewhere, you get a separate view of the same Neovim. Edits are shared. `:q` closes just the current view; `:qa` quits the project in all tabs and sessions.
+
+For a separate project tab, use **Open Project in rex.nvim** in the command palette. It goes to the project if it is already open. With options, several files, a pipe, or outside Rex, `nvim` runs plain Neovim.
+
+When the last view of a project closes with unsaved changes, Rex asks whether to save them, discard them or reopen the project. If you do not answer, the text is back the next time you open the project.
 
 `Space` shows a menu of what can follow it. The most useful ones:
 

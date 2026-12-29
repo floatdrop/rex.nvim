@@ -1,14 +1,24 @@
 # For ~/.zshrc or ~/.bashrc: . ~/.config/rex/rex_nvim/nvim.sh
-# In a Rex terminal, "nvim", "nvim FILE" and "nvim FOLDER" open the project in
-# rex.nvim. With other arguments, in a pipe, or outside Rex it is plain Neovim.
+# In a Rex terminal, "nvim", "nvim FILE" and "nvim FOLDER" open the project
+# in this pane. With other arguments, in a pipe, or outside Rex it is plain Neovim.
 # Programs that start nvim themselves, such as git commit, do not see this.
 nvim() {
-  if [ -n "${REX_BLOCK-}" ] && [ -z "${NVIM-}" ] && [ $# -le 1 ] && [ "${1#[-+]}" = "${1-}" ] && [ -t 0 ] && [ -t 1 ]; then
-    case "${1-}" in
-      /*) rex do -b "$REX_BLOCK" open_project path="$1" ;;
-      *) rex do -b "$REX_BLOCK" open_project path="$PWD/${1-}" ;;
-    esac > /dev/null || command nvim "$@"
-  else
-    command nvim "$@"
+  local file=${1-}
+  if [ -n "${REX_BLOCK-}" ] && [ -z "${NVIM-}" ] && [ $# -le 1 ] && [ "${file#[-+]}" = "$file" ] && [ -t 0 ] && [ -t 1 ]; then
+    case "$file" in /*) ;; *) file=$PWD/$file ;; esac
+    rex do -b "$REX_BLOCK" - same_tab=true path="$file" <<'LUA' && return
+local project = assert(rex.invoke("open_project", rex.args))
+-- Let the app size the panes. Rex can keep closed panes alive for undo,
+-- so wait for our shell to be placed again, not for the editor to exit.
+rex.session.disown_block {}
+local function parked()
+  local list = rex.session.list_blocks {}
+  for _, block in ipairs(list and list.blocks or {}) do
+    if block.block_id == project.shell then return block.placement == "detached" end
+  end
+end
+while parked() do rex.wait("session_view_changed") end
+LUA
   fi
+  command nvim "$@"
 }

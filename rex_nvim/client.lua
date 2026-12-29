@@ -172,8 +172,8 @@ local function publish()
   end
   -- Neovim moved to another pane by itself, for example to a definition.
   if active ~= announced then
+    if active then tell(active, { focus = true, after_close = not views[announced] }) end
     announced = active
-    if active then tell(active, { focus = true }) end
   end
 end
 

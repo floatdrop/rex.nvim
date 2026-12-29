@@ -132,11 +132,19 @@ local function receive(editor, line)
   local view = editor.views[frame.id]
   if not view then return end
   if frame.close then
-    view:close()
+    if not editor.shell then return view:close() end
+    view:after(0, function()
+      layout.restore(editor, view.id)
+      view:close()
+    end)
   elseif frame.copy then
     view:copy(frame.copy)
   elseif frame.focus then
-    view:after(0, function() layout.focus(editor.session, view.id) end)
+    -- Follow a closing split to its neighbor, but don't jump to an unrelated
+    -- editor when the last view in the shell's place closes.
+    if not frame.after_close or editor.focus_layer and editor.focus_layer == view.cache.layer then
+      view:after(0, function() layout.focus(editor.session, view.id) end)
+    end
   elseif frame.layout then
     view:after(0, function()
       local _, err = layout.from_view(view, frame.layout)
@@ -222,16 +230,18 @@ rex.block_type {
     type = "object", required = { "root", "session_id" },
     properties = {
       root = { type = "string" }, session_id = { type = "string" }, clean = { type = "boolean" },
+      shell = { type = "object" },
       review = { type = "string" }, -- JSON, see review.lua
     },
   },
   create = function(self)
     local editor = editor_for(self.id)
     editor.id, editor.session, editor.root = self.id, self.options.session_id, self.options.root
-    editor.review = self.options.review
+    editor.review, editor.shell, editor.state = self.options.review, self.options.shell, self.state
     self:after(0, function()
       editor.error = supervise(editor, self.options)
       if editor.error then return redraw(editor) end
+      layout.restore(editor)
       for _, view in pairs(editor.views) do view:close() end
       if editor.tree then editor.tree:close() end
       if editor.outline then editor.outline:close() end
@@ -382,33 +392,49 @@ rex.block_type {
 }
 
 -- Rex keeps a closed pane for undo without telling it. It is in no window then.
-local function track(editor, placed)
-  local visible = editor.tree ~= nil and placed[editor.tree.id] or false
-  for id in pairs(editor.views) do visible = visible or placed[id] or false end
+local function track(editor, placed, focused)
+  local layers = {}
+  for id, view in pairs(editor.views) do
+    view.cache.layer = placed[id]
+    if placed[id] then layers[placed[id]] = true end
+  end
+  local visible = next(layers) ~= nil
+  if not editor.shell then
+    -- A project tab can stay open with just a tree, but not just an outline.
+    if editor.tree and placed[editor.tree.id] then visible = true end
+    if editor.visible and not visible and editor.outline and placed[editor.outline.id] then editor.outline:close() end
+  elseif editor.visible then
+    -- Restore before removing the sidebars, even if :tabedit left a view in another tab.
+    if not layers[editor.shell.layer_id] then layout.restore(editor) end
+    for _, pane in pairs({ editor.tree, editor.outline }) do
+      local layer = placed[pane.id]
+      if layer and not layers[layer] then pane:close() end
+    end
+  end
+  local ours = editor.views[focused] or editor.tree and editor.tree.id == focused
+    or editor.outline and editor.outline.id == focused
+  editor.focus_layer = ours and placed[focused]
   if visible ~= (editor.visible or false) then tell(editor, { hidden = not visible, global = true }) end
-  -- An outline of nothing is of no use when it is the last pane left.
-  if editor.visible and not visible and editor.outline and placed[editor.outline.id] then editor.outline:close() end
   editor.visible = visible
 end
 
 rex.on("session_view_changed", function(ctx)
-  local snapshot, placed
+  local snapshot, placed, focused
   for _, editor in pairs(editors) do
-    if editor.session == ctx.session_id and (editor.tree or next(editor.views)) then
+    if editor.session == ctx.session_id and (editor.tree or next(editor.views) or editor.shell) then
       if not snapshot then
         snapshot, placed = rex.call("session.view", { session_id = ctx.session_id }), {}
         if not snapshot then return end
-        for _, window in ipairs(snapshot.windows) do
+        for _, window in ipairs(snapshot.windows or {}) do
+          if window.window_id == snapshot.active_window_id then focused = window.focused_block_id end
           for _, layer in ipairs(window.layers) do
-            for _, block in ipairs(layer.blocks) do placed[block.block_id] = true end
+            for _, block in ipairs(layer.blocks or {}) do placed[block.block_id] = layer.layer_id end
           end
         end
       end
-      track(editor, placed)
-      for _, window in ipairs(snapshot.windows) do
-        local view = editor.views[window.focused_block_id]
-        if window.window_id == snapshot.active_window_id and view then send(view, { focus = true }) end
-      end
+      track(editor, placed, focused)
+      local view = editor.views[focused]
+      if view then send(view, { focus = true }) end
     end
   end
 end)

@@ -13,7 +13,7 @@ nvim --clean -l tests/run.lua          # all suites at once, about 20 seconds
 nvim --clean -l tests/run.lua tree     # one suite
 ```
 
-Each suite starts a private Rex server with its own configuration and state, and leaves yours alone. Only the real app can show a question or a drag, so the suites use stand-ins for those. The `config` and `review` suites download plugins. Set `REX=/path/to/rex` to test another build, or `KEEP=1` to keep a failed suite's files. After changing the source, run `rex config reload`. Changes to `client.lua`, `closing.lua`, `files.lua`, `review.lua` or `config/` need a new Neovim, so also close the project's tab and open it again.
+Each suite starts a private Rex server with its own configuration and state, and leaves yours alone. Only the real app can show a question or a drag, so the suites use stand-ins for those. The `config` and `review` suites download plugins. Set `REX=/path/to/rex` to test another build, or `KEEP=1` to keep a failed suite's files. After changing the source, run `rex config reload`. Changes to `client.lua`, `closing.lua`, `files.lua`, `review.lua` or `config/` need a new Neovim, so also quit the project with `:qa` and reopen it. For launcher changes, source `nvim.sh` again.
 
 Each project's socket, log and unsaved text are in `~/.local/state/rex.nvim`.
 
@@ -23,4 +23,4 @@ Each project's socket, log and unsaved text are in `~/.local/state/rex.nvim`.
 
 `rex do review` takes `path=FOLDER`, `base=BRANCH`, `target=BRANCH` and `title=TEXT`, the name of the tab. A review runs in a Neovim of its own.
 
-`rex do open_project` takes `root=FOLDER`, `path=FILE` and `clean=true`, which leaves out the bundled configuration.
+`rex do open_project` takes `root=FOLDER`, `path=FILE` and `clean=true`, which leaves out the bundled configuration. By default it opens or reuses a project tab. `rex do -b "$REX_BLOCK" open_project same_tab=true` replaces the calling shell pane with tiles instead. The action returns immediately; `nvim.sh` waits for Rex to put the detached `shell` block back in the layout.

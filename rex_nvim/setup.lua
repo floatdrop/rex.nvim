@@ -76,6 +76,43 @@ local function app_of(ctx, view)
   return app, window
 end
 
+-- If Rex closes all the tiles at once, there may be no editor left to
+-- put the shell beside. Remember the neighboring subtree for that case.
+local function beside(node, id)
+  local split = node.split
+  if not split then return end
+  local side, other
+  if split.before.block_id == id then
+    side, other = "before", split.after
+  elseif split.after.block_id == id then
+    side, other = "after", split.before
+  else
+    return beside(split.before, id) or beside(split.after, id)
+  end
+  return {
+    anchor_id = other.block_id or other.split.split_id, side = side,
+    direction = split.direction, ratio = split.ratio,
+  }
+end
+
+local function shell_pane(ctx)
+  local snapshot, err = rex.call("session.view", { session_id = ctx.session_id })
+  if not snapshot then error(err, 0) end
+  for _, window in ipairs(snapshot.windows or {}) do
+    for _, layer in ipairs(window.layers) do
+      for _, block in ipairs(layer.blocks or {}) do
+        if block.block_id == ctx.block_id and block.flavor == "com.superlogical.terminal.shell" then
+          return {
+            block_id = ctx.block_id, window_id = window.window_id, layer_id = layer.layer_id,
+            beside = beside(layer.layout, ctx.block_id), label = window.label,
+          }
+        end
+      end
+    end
+  end
+  error("same_tab requires a shell pane", 0)
+end
+
 -- An app stays on its tab when something else changes the active one, such as
 -- "rex do" in a shell or this plugin.
 local function switch_app(ctx, view)
@@ -210,12 +247,32 @@ return function(options)
 
   local flavor = "dev.floatdrop.rex.nvim."
 
-  local function new_tab(ctx, editor_options, label, layout)
+  local function launch(ctx, editor_options, label, layout)
+    local shell = editor_options.shell
     editor_options.session_id = ctx.session_id
     local editor, err = rex.session.new_block { flavor = flavor .. "editor", options = editor_options }
     if not editor then error(err, 0) end
     local window
-    window, err = rex.session.new_window { window_label = label, layout = layout(editor.block_id) }
+    if shell then
+      -- Build the entire replacement first. Detaching the shell then collapses
+      -- only this temporary split, leaving every surrounding split intact.
+      window, err = rex.session.new_split {
+        anchor_id = shell.block_id, direction = "horizontal", side = "after", layout = layout(editor.block_id),
+      }
+      if window then
+        window.window_id = shell.window_id
+        local parked
+        parked, err = rex.call("session.detach_block", { session_id = ctx.session_id, block_id = shell.block_id })
+        if not parked then
+          for _, id in ipairs(window.block_ids) do
+            rex.call("block.close", { session_id = ctx.session_id, block_id = id })
+          end
+          window = nil
+        end
+      end
+    else
+      window, err = rex.session.new_window { window_label = label, layout = layout(editor.block_id) }
+    end
     if not window then
       rex.call("block.close", { session_id = ctx.session_id, block_id = editor.block_id })
       error(err, 0)
@@ -245,13 +302,15 @@ return function(options)
     local info = root and rex.fs.stat(root)
     if not info or info.kind ~= "directory" then error("Not a directory: " .. path, 0) end
 
-    local shown = reopen(ctx, root, file)
+    -- Each shell waits for its own panes, even when they share one Neovim.
+    local shown = not args.same_tab and reopen(ctx, root, file)
     if shown then
       switch_app(ctx, shown.view)
       return shown
     end
 
-    local tab = new_tab(ctx, { root = root, clean = args.clean == true }, root:match("[^/]+$") or "/", function(editor)
+    local options = { root = root, clean = args.clean == true, shell = args.same_tab and shell_pane(ctx) or nil }
+    local tab = launch(ctx, options, root:match("[^/]+$") or "/", function(editor)
       return rex.layout.horizontal(0.2,
         rex.layout.block {
           flavor = flavor .. "tree",
@@ -259,7 +318,10 @@ return function(options)
         },
         rex.layout.block { flavor = flavor .. "view", options = { editor_id = editor, path = file } })
     end)
-    return { window_id = tab.window_id, tree = tab.block_ids[1], view = tab.block_ids[2], editor = tab.editor }
+    return {
+      window_id = tab.window_id, shell = options.shell and options.shell.block_id, editor = tab.editor,
+      tree = tab.block_ids[1], view = tab.block_ids[2],
+    }
   end
 
   local function review(ctx, args)
@@ -295,7 +357,7 @@ return function(options)
       end
       return { view = open_review.view, message = message }
     end
-    local tab = new_tab(ctx, { root = root, review = request }, title or "Review " .. (root:match("[^/]+$") or "/"), function(editor)
+    local tab = launch(ctx, { root = root, review = request }, title or "Review " .. (root:match("[^/]+$") or "/"), function(editor)
       return rex.layout.block { flavor = flavor .. "view", options = { editor_id = editor } }
     end)
     return { window_id = tab.window_id, view = tab.block_ids[1], message = message }
@@ -304,7 +366,7 @@ return function(options)
   rex.action {
     name = "unsaved_changes",
     title = "Ask About Unsaved Changes in rex.nvim",
-    description = "rex.nvim runs this when a tab with unsaved changes closes.",
+    description = "rex.nvim runs this when a project with unsaved changes closes.",
     category = "rex.nvim",
     args = { root = "string", files = "string", clean = "boolean?", review = "boolean?" },
     run = function(ctx, args)
@@ -330,9 +392,10 @@ return function(options)
     name = "open_project",
     title = "Open Project in rex.nvim",
     description = "Open a tab with the project tree and editor, or go to it if the project is open. "
+      .. "With same_tab=true, replace the calling shell pane until the last editor pane closes. "
       .. "path is a file to show, or a folder in the project.",
     category = "rex.nvim", keywords = "neovim editor ide",
-    args = { root = "string?", path = "string?", clean = "boolean?" },
+    args = { root = "string?", path = "string?", clean = "boolean?", same_tab = "boolean?" },
     run = open,
   }
 
