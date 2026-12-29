@@ -35,15 +35,24 @@ return function(client)
     return result.code == 0 and ok and (reply.result or reply).sent
   end
 
+  -- The comments for the agent, or nil if there are none.
+  local function written()
+    local store = require("review.store")
+    store.load(true)
+    local comments = store.get_all()
+    return #comments > 0 and require("review.export").generate_markdown(comments) or nil
+  end
+
+  local none = "I reviewed your changes and have no comments."
+  local finished = false
+
   -- "q" in review.nvim. It copies the comments, archives them and closes.
   local function finish(close)
     if unsaved() then return warn("Save your changes first") end
-    local store, export = require("review.store"), require("review.config").get().export
-    store.load(true)
-    local comments = store.get_all()
+    local export = require("review.config").get().export
+    local text = written()
     if what.from then
-      local text = #comments > 0 and require("review.export").generate_markdown(comments)
-      local sent = answer(text or "I reviewed your changes and have no comments.")
+      local sent = answer(text or none)
       if what.from.pid and not sent and text then
         what.from = nil
         fn.setreg("+", text)
@@ -51,8 +60,16 @@ return function(client)
       end
       if sent then export.clipboard = false end
     end
+    finished = true
     close()
     vim.cmd("qall!")
+  end
+
+  --- ":qa" and other ways to quit Neovim end the review as "q" does. If its tab
+  --- was closed or Rex stopped, the comments stay for the next review instead.
+  function M.quit()
+    if finished or client.left() or vim.v.dying ~= 0 or not (what.from and what.from.pid) then return end
+    if answer(written() or none) then require("review.store").archive_and_clear() end
   end
 
   local function open_in_project()

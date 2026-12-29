@@ -113,7 +113,10 @@ return function(client)
 
   local function quit()
     if visible() then return end
-    if store() then return vim.cmd("qall!") end
+    if store() then
+      M.left = true -- nobody asked Neovim to quit, see review.lua
+      return vim.cmd("qall!")
+    end
     vim.notify("Neovim keeps running: could not store unsaved changes in " .. store_path, vim.log.levels.ERROR)
   end
 

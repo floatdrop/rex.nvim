@@ -605,6 +605,7 @@ if review then
   review = dofile(dir .. "/review.lua") {
     what = review, spread = spread,
     action = function(name, args) return closing.action(name, args, active) end,
+    left = function() return closing.left end,
   }
   attached = function()
     attached = nil
@@ -834,5 +835,6 @@ on("VimEnter", function()
   end)
 end, { once = true, nested = true }) -- nested: recovered files need their own events
 on("VimLeavePre", function()
+  if review then pcall(review.quit) end -- Rex answers it only while the panes are there.
   if vim.v.dying == 0 then broadcast("quit") end
 end)
