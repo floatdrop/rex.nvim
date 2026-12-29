@@ -306,6 +306,7 @@ local view_type = {
     local editor = editor_for(self.options.editor_id)
     editor.views[self.id] = self
     self.cache.editor = editor
+    if self.options.token then editor.opening, self.cache.opened = self, rex.time.monotonic() end
     attach(self)
     if self.options.shortcut and not self.state.started then
       self.state.started = true
@@ -316,6 +317,7 @@ local view_type = {
     local editor = self.cache.editor
     if editor[self.cache.sidebar] == self then editor[self.cache.sidebar] = nil end
     editor.views[self.id] = nil
+    if editor.opening == self then editor.opening = nil end
     send(self, { close = true })
     release(editor)
   end,
@@ -407,6 +409,20 @@ local function track(editor, placed, focused)
   editor.visible = visible
 end
 
+-- While a floating pane opens, Rex can still report the one below as focused.
+-- Going there would close the popup, so ignore that for a second, unless the
+-- new pane is gone again. Keys and clicks go to their pane at once.
+local function covered(editor, placed, view)
+  local layer = editor.opening
+  if not layer or rex.time.monotonic() - layer.cache.opened > 1 then return false end
+  if layer.cache.placed and not placed[layer.id] then
+    editor.opening = nil
+    return false
+  end
+  layer.cache.placed = placed[layer.id]
+  return layer ~= view
+end
+
 rex.on("session_view_changed", function(ctx)
   local snapshot, placed, focused
   for _, editor in pairs(editors) do
@@ -423,7 +439,8 @@ rex.on("session_view_changed", function(ctx)
       end
       track(editor, placed, focused)
       local view = pane(editor, focused)
-      if view then send(view, { focus = true }) end
+      local skip = covered(editor, placed, view)
+      if view and not skip then send(view, { focus = true }) end
     end
   end
 end)

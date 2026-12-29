@@ -477,10 +477,6 @@ local function finish_layer(id)
   broadcast("close", id)
 end
 
--- While a layer opens, Rex can still report the pane below as focused. Going
--- there would close the popup before it is on screen.
-local opening
-
 local function start_layer(id)
   local view = views[id]
   local layer = view and layers[view.layer]
@@ -500,10 +496,8 @@ local function start_layer(id)
     if timer:is_closing() then return end
     local float = floating(api.nvim_get_current_win())
     seen, waited = seen or float, waited + 60
-    if opening == id and (seen or waited >= 1000) then opening = nil end
     if views[id] and (float or not seen and waited < 3000 and ok) then return end
     timer:close()
-    if opening == id then opening = nil end
     if not views[id] then return end
     if valid(layer.origin) and by_win[api.nvim_get_current_win()] == id then
       api.nvim_set_current_win(layer.origin)
@@ -619,7 +613,6 @@ function M.request(chan, req)
   if req.attach then
     req.chan = chan
     attach(req)
-    if req.token and views[id] then opening = id end
   elseif req.hidden ~= nil then
     closing.hidden(chan, req.hidden)
   elseif req.review then
@@ -655,7 +648,7 @@ function M.request(chan, req)
     api.nvim_set_current_win(view.win)
     active, announced = id, id
     M.shortcuts[req.shortcut]()
-  elseif req.focus and valid(view.win) and (req.input or not opening or opening == id) then
+  elseif req.focus and valid(view.win) then
     -- A floating window, such as a picker, belongs to the pane it opened in.
     if view.sidebar and active ~= id then vim.cmd.stopinsert() end
     if not (active == id and floating(api.nvim_get_current_win())) then api.nvim_set_current_win(view.win) end

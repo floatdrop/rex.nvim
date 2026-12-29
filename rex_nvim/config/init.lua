@@ -148,11 +148,15 @@ require("snacks").setup({
     enabled = true, ui_select = true,
     -- Pickers get a floating Rex pane of their own, so they can fill it.
     layout = { preset = "default", fullscreen = true },
+    win = { list = { on_close = function(win)
+      if win.augroup then pcall(vim.api.nvim_clear_autocmds, { group = win.augroup, event = "VimResized" }) end
+    end } },
   },
 })
 
 -- Closing a picker's pane gives another pane the focus, and with it another
--- screen size. Snacks then lays out a picker that is already gone.
+-- screen size. Snacks then lays out a picker that is already gone, and fails to
+-- measure its list, which on_close above prevents.
 local Picker = require("snacks.picker.core.picker")
 local set_layout = Picker.set_layout
 function Picker:set_layout(...)
