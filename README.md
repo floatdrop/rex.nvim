@@ -82,9 +82,9 @@ The outline lists the functions, types and headings of the file and follows the 
 
 ## Review what an agent wrote
 
-A coding agent in a Rex terminal can ask you to review its changes. A tab opens with the changed files and both versions of each, in three panes. Your comments go back to the agent as its next message.
+A coding agent in a Rex terminal can ask you to review its changes. A tab opens with the changed files, and each file with its removed and added lines. Your comments go back to the agent as its next message.
 
-![A list of changed files, the old and the new version of a Go file, and a comment below a changed line](assets/review.png)
+![A list of changed files, a Go file with removed and added lines, and a comment below one of them](assets/review.png)
 
 ```sh
 rex do -b "$REX_BLOCK" review            # what is not committed
@@ -104,6 +104,7 @@ ln -s ~/.config/rex/rex_nvim/skills/rex-review ~/.claude/skills/
 | --- | --- |
 | `i`, `F` | Comment on the line or the selected lines, or on the whole file |
 | `Tab`, `Shift-Tab` | Next and previous file |
+| `t` | Show the old and the new version side by side, and back |
 | `r` | Mark the file as reviewed |
 | `e`, `d`, `c` | Edit or delete a comment, list them all |
 | `gf` | Open the file in the project |
@@ -122,6 +123,9 @@ vim.cmd.colorscheme("tokyonight")
 vim.g.rex_test = "make check" -- the command for Space r r
 vim.g.autoformat = false      -- do not format on save
 vim.g.rex_review = { codediff = { readonly = false } } -- options for review.nvim
+if require("rex_nvim").reviewing then                  -- options for codediff.nvim
+  require("codediff").setup({ diff = { layout = "side-by-side" } })
+end
 ```
 
 Without a color scheme of your own, the editor uses the theme that you chose in Rex's settings.

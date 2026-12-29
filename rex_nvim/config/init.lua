@@ -375,6 +375,13 @@ vim.schedule(function()
   end)
 end)
 
+-- One pane per file, with removed lines above the new ones. "t" shows both versions.
+if rex.reviewing then
+  require("codediff").setup({
+    diff = { layout = "inline" }, highlights = { char_insert = "RexInserted", char_delete = "RexDeleted" },
+  })
+end
+
 local user = vim.fn.stdpath("config") .. "/init.lua"
 if vim.uv.fs_stat(user) then
   local ok, err = pcall(dofile, user)

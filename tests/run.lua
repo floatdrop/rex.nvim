@@ -266,7 +266,7 @@ function T.review(from, ...)
   return out.result or out
 end
 
---- The panes of a new review: the list, the old and the new version.
+--- The panes of a new review: the list and the changed file.
 function T.review_panes(known)
   known = vim.list_extend({}, known)
   local list = T.wait("a pane", function()
@@ -275,9 +275,7 @@ function T.review_panes(known)
   T.resize(list, 40, 20)
   T.wait("the list", function() return T.title(list):find("Changed files", 1, true) end, 80000)
   known[#known + 1] = list
-  local old = T.new_block("nvim.view", known, 70, 20)
-  known[#known + 1] = old
-  return list, old, T.new_block("nvim.view", known, 70, 20)
+  return list, T.new_block("nvim.view", known, 70, 20)
 end
 
 --- Comment on the line of the cursor in a review.

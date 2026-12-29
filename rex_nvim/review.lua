@@ -84,12 +84,30 @@ return function(client)
     end))
   end
 
+  -- With one pane per file, removed lines are drawn above the next one. Neovim
+  -- leaves them out above the first line of a file unless it is told to scroll up:
+  -- https://github.com/esmuellert/codediff.nvim/issues/521
+  local function show_top(win)
+    if require("codediff.ui.lifecycle").get_layout(api.nvim_get_current_tabpage()) ~= "inline" then return end
+    local removed = 0
+    for _, mark in ipairs(api.nvim_buf_get_extmarks(api.nvim_win_get_buf(win), -1, 0, { 0, -1 }, { details = true })) do
+      if mark[4].virt_lines_above then removed = removed + #mark[4].virt_lines end
+    end
+    api.nvim_win_call(win, function()
+      if removed == 0 or fn.line("w0") > 1 then return end
+      fn.winrestview({ topfill = math.min(removed, api.nvim_win_get_height(win) - 1) })
+    end)
+  end
+
   function M.start()
     local ok, review = pcall(require, "review")
     if not ok then return warn("review.nvim is missing. Close this tab and start the review again.") end
-    require("codediff").setup({ highlights = { char_insert = "RexInserted", char_delete = "RexDeleted" } })
     review.setup(vim.g.rex_review or {})
     require("codediff.ui.view.actions.panes").open_in_prev_tab = open_in_project
+    api.nvim_create_autocmd("User", { pattern = "CodeDiffRender", callback = vim.schedule_wrap(function(ev)
+      for _, win in ipairs(fn.win_findbuf(ev.data.modified_bufnr)) do show_top(win) end
+    end) })
+    api.nvim_create_autocmd("CursorMoved", { callback = function() if fn.line(".") == 1 then show_top(0) end end })
     local close = review.close
     review.close = function() finish(close) end
     require("review.store").load(true)
