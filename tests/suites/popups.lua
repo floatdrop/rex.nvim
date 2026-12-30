@@ -55,15 +55,18 @@ T.shows(view, "return 'one'")
 -- The app decides how many cells a floating pane has. This one has a tab of 160
 -- columns and 45 rows, two of which are the title and border of the pane.
 local known, columns, rows = { view }, 160, 45
-local shown = {}
+-- Over a slow connection its answer takes a while.
+local shown, lag, coming = {}, 0, {}
 local function fit(id)
   for _, window in ipairs(T.view().windows) do
     for _, layer in ipairs(window.layers) do
       if layer.kind == "floating" and layer.layout.block_id == id then
         local width, height = math.floor(layer.bounds[3] * columns), math.floor(layer.bounds[4] * rows) - 2
-        if shown.id ~= id or shown.width ~= width or shown.height ~= height then
+        local size = { id = id, width = width, height = height }
+        if not vim.deep_equal(coming.size, size) then coming = { size = size, at = vim.uv.now() + lag } end
+        if not vim.deep_equal(shown, size) and vim.uv.now() >= coming.at then
           T.resize(id, width, height)
-          shown = { id = id, width = width, height = height }
+          shown = size
         end
         return true
       end
@@ -128,6 +131,17 @@ T.equal(shown.width <= 65, true, "As narrow as the popup")
 T.key(popup, "q")
 closed(view)
 T.pass("a popup with a fixed size gets a pane that fits it")
+
+T.key(view, "space", "c")
+popup = floating()
+lag = 700
+fills(popup)
+vim.wait(1500, function() return not fit(popup) end, 50)
+fills(popup, "the pane to keep that size")
+lag = 0
+T.key(popup, "q")
+closed(view)
+T.pass("also when the app takes a while to change its size")
 
 T.key(view, "space", "d")
 T.shows(view, "Small")

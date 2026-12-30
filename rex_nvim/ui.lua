@@ -120,7 +120,9 @@ local function follow_popup()
   -- A small one on top of it, such as a question, changes nothing.
   if not box or not covers(box, view) then box = before and screen.popup(before.root) or box or before end
   view.box = box
-  if not box then return end
+  -- The last size it asked for is still on its way. Asking again before it is
+  -- there would shrink the pane twice.
+  if not box or view.follows then return end
   local x, y = view.width - box.width, view.height - box.height
   if x >= 0 and x <= 2 and y >= 0 and y <= 2 then
     view.attempts = 0
@@ -131,8 +133,14 @@ local function follow_popup()
       if views[id] ~= view or focused ~= id then return end
       view.attempts = view.attempts + 1
       view.share = { box.width / view.columns, box.height / view.rows }
-      view.follows = true
+      local asked = {}
+      view.follows = asked
       send({ id = id, resize = { box.width / view.width, box.height / view.height } })
+      vim.defer_fn(function() -- it did not change, for example at the edge of the tab
+        if view.follows ~= asked then return end
+        view.follows = nil
+        changed()
+      end, 3000)
     end))
   end
 end
