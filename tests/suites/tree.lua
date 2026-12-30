@@ -22,6 +22,15 @@ local function selected(name)
   T.wait(name .. " selected in the tree", function() return T.state(tree).cursor[1] == row(name) end)
 end
 
+--- Go to the last file. Neo-tree refreshes when it gets the focus, and puts the
+--- cursor back after that, so wait until it stays there.
+local function last(name)
+  T.wait(name .. " to stay selected", function()
+    T.key(tree, "shift+g")
+    return not vim.wait(800, function() return T.state(tree).cursor[1] ~= row(name) end, 80)
+  end, 15000)
+end
+
 T.shows(tree, "main.lua")
 T.equal(T.title(tree), "\u{f024b} " .. vim.fs.basename(T.root), "The title of the tree")
 T.equal(T.state(tree).filetype, "neo-tree", "The tree is a Neo-tree buffer")
@@ -29,7 +38,8 @@ T.equal(T.pid(tree), T.pid(view), "The same project Neovim")
 T.equal(T.focused(), view, "Initial focus")
 T.key(view, "ctrl+h")
 T.wait("focus on the tree", function() return T.focused() == tree end)
-T.key(tree, "shift+g", "enter")
+last("notes.txt")
+T.key(tree, "enter")
 file(view, "notes.txt")
 T.pass("Neo-tree is a tiled Neovim window and Enter opens a file in the editor")
 
@@ -106,11 +116,7 @@ T.pass("Space Space and Cmd-Shift-F from the tree and outline open results in th
 
 -- The prompt is a Neovim float inside the tree, not another Rex pane.
 T.focus(tree)
--- Neo-tree refreshes when it gets the focus, and puts the cursor back after that.
-T.wait("the last file", function()
-  T.key(tree, "shift+g")
-  return not vim.wait(800, function() return T.state(tree).cursor[1] ~= 6 end, 80)
-end, 15000)
+last("notes.txt")
 T.key(tree, "a")
 T.wait("create prompt", function() return T.state(tree).mode == "i" end)
 T.type(tree, "created.txt")
@@ -157,7 +163,8 @@ T.equal(#T.blocks("nvim.tree"), 1, "Just one tree")
 T.focus(view)
 T.ex(view, "q")
 T.wait("the tree on its own", function() return #T.blocks("nvim.view") == 0 and T.focused() == tree end)
-T.key(tree, "shift+g", "enter")
+last("notes.txt")
+T.key(tree, "enter")
 view = T.new_block("nvim.view", { view })
 file(view, "notes.txt")
 T.pass("the tree can be closed and reopened, and a tree alone opens a new editor")
