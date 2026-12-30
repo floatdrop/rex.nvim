@@ -109,9 +109,8 @@ T.focus(tree)
 -- Neo-tree refreshes when it gets the focus, and puts the cursor back after that.
 T.wait("the last file", function()
   T.key(tree, "shift+g")
-  vim.wait(80)
-  return T.state(tree).cursor[1] == 6
-end)
+  return not vim.wait(800, function() return T.state(tree).cursor[1] ~= 6 end, 80)
+end, 15000)
 T.key(tree, "a")
 T.wait("create prompt", function() return T.state(tree).mode == "i" end)
 T.type(tree, "created.txt")

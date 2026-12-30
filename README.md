@@ -28,7 +28,7 @@ For your own config, the line in `~/.config/rex/init.lua` is `require("rex_nvim"
 
 Open a new Rex terminal and type `nvim`. The first start of the bundled config takes 10 to 20 seconds, because it downloads the plugins.
 
-Only macOS is tested so far, not Linux or remote hosts. Rex's plugin API is still experimental, so a new version of Rex may break things.
+On macOS it is tested with the real app. On Linux only the automatic tests run, and remote hosts are not tested. Rex's plugin API is still experimental, so a new version of Rex may break things.
 
 To update, pull and reload, then quit your open projects with `:qa` and open them again:
 

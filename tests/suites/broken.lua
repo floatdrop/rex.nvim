@@ -12,7 +12,7 @@ end))
 tab = tab.result or tab
 T.resize(tab.view, 60, 16)
 T.wait("the reason", function()
-  local text = T.screen(tab.view)
+  local text = T.screen(tab.view):gsub("%s+", " ") -- the pane wraps it
   return text:find("Neovim did not start", 1, true) and text:find("no such event", 1, true)
 end, 15000)
 T.pass("the pane says why Neovim did not start")

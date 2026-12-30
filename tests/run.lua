@@ -1,6 +1,7 @@
 -- nvim --clean -l tests/run.lua [suite ...]     REX=/path/to/rex to pick a build
--- Suites run at the same time, each against its own private Rex server with
--- its own configuration, state and data folders. Nothing of yours is touched.
+-- As many suites run at the same time as there are cores, each against its own
+-- private Rex server with its own configuration, state and data folders. Nothing
+-- of yours is touched.
 local uv = vim.uv
 local here = vim.fs.dirname(vim.fs.abspath(arg[0]))
 local rex = vim.fn.exepath(vim.env.REX or "rex")
@@ -13,9 +14,12 @@ if arg[1] ~= "--child" then
     table.sort(names)
   end
   local started, jobs, failed = uv.now(), {}, false
+  local running, cores = 0, uv.available_parallelism()
   for _, name in ipairs(names) do
+    vim.wait(math.huge, function() return running < cores end, 50)
+    running = running + 1
     jobs[name] = vim.system({ vim.v.progpath, "--clean", "-i", "NONE", "-l", arg[0], "--child", name },
-      { text = true, timeout = 100000 })
+      { text = true, timeout = 100000 }, function() running = running - 1 end)
   end
   for _, name in ipairs(names) do
     local result = jobs[name]:wait()
@@ -295,7 +299,7 @@ function T.edit(view, path, text)
 end
 
 function T.shows(view, text) T.wait(text, function() return T.screen(view):find(text, 1, true) end) end
-function T.ends(pid, what) T.wait(what or "Neovim to quit", function() return not T.alive(pid) end, 8000) end
+function T.ends(pid, what) T.wait(what or "Neovim to quit", function() return not T.alive(pid) end, 10000) end
 
 function T.pid(id) return T.state(id).pid end
 function T.alive(pid) return uv.kill(pid, 0) == 0 end

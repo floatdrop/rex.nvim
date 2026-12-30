@@ -15,6 +15,8 @@ nvim --clean -l tests/run.lua tree     # one suite
 
 Each suite starts a private Rex server with its own configuration and state, and leaves yours alone. Only the real app can switch tabs, so the suites use a stand-in. The `config`, `own`, `tree`, `outline`, `shell` and review suites download plugins. Set `REX=/path/to/rex` to test another build, or `KEEP=1` to keep a failed suite's files. After changing the source, run `rex config reload`. Changes to `client.lua`, `plugins.lua`, `closing.lua`, `review.lua` or `config/` need a new Neovim, so also quit the project with `:qa` and reopen it. For launcher changes, source `nvim.sh` again.
 
+GitHub runs all suites on macOS and Linux, with Neovim 0.12 and 0.13 and the newest preview of Rex, for every pull request and every push to `main`. `.github/setup.sh` installs what they need.
+
 Each project's socket, log and unsaved text are in `~/.local/state/rex.nvim`.
 
 ## Configurations
