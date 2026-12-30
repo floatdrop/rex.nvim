@@ -26,8 +26,8 @@ T.cli("api", "call", "server.plugin_restart", '{"name":"rex.nvim"}')
 vim.wait(3500)
 assert(T.alive(pid), "Neovim does not take a restart for closed panes")
 
-T.stop()
-vim.wait(2500)
+T.stop() -- can take a while, and Neovim waits five seconds for the next server
+vim.wait(1000)
 assert(T.alive(pid), "Stopping the server must not stop Neovim")
 T.start()
 T.resize(tab.view, 62, 12)

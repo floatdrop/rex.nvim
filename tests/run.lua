@@ -157,6 +157,14 @@ function T.shell(cwd, ...)
   return T.new_block("terminal.shell", known, 100, 20)
 end
 
+--- Open a tab with a stand-in for an agent. Rex starts programs from a login
+--- shell, and until that is gone the pane counts as one.
+function T.agent()
+  local id = T.shell(T.root, "/bin/cat")
+  T.wait("the agent", function() return T.call(id, "process").foreground.name == "cat" end)
+  return id
+end
+
 function T.stop()
   T.server:kill(15)
   T.server:wait(5000)
@@ -269,8 +277,25 @@ function T.review_panes(known)
   return list, T.new_block("nvim.view", known, 70, 20)
 end
 
+--- Focus the file of a review and wait for the keys of review.nvim, which come a
+--- moment after its windows and after every change of the file.
+function T.review_keys(id)
+  T.focus(id)
+  T.wait("the focus", function() return T.state(id).active end)
+  local pid = T.pid(id)
+  T.wait("the keys of the review", function()
+    for name in vim.fs.dir(dir .. "/state/rex.nvim") do
+      local result = name:match("%.sock$") and vim.system({ vim.v.progpath, "--clean", "--headless", "--server",
+        dir .. "/state/rex.nvim/" .. name, "--remote-expr", 'getpid() . " " . empty(maparg("i", "n", 0, 1))' },
+        { text = true }):wait(5000)
+      if result and vim.trim(result.stdout .. result.stderr) == pid .. " 0" then return true end
+    end
+  end, 15000)
+end
+
 --- Comment on the line of the cursor in a review.
 function T.comment(id, text)
+  T.review_keys(id)
   T.key(id, "i")
   T.shows(id, "Suggestion")
   T.type(id, text)

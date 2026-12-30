@@ -6,15 +6,13 @@ T.git("init", "-q", "-b", "main")
 T.git("add", "-A")
 T.git("commit", "-qm", "Start")
 T.write(T.root .. "/a.lua", { "return 2" })
-local agent = T.shell(T.root, "/bin/cat")
+local agent = T.agent()
 
 local function open()
   assert(T.review(agent))
   local _, new = T.review_panes({})
   T.shows(new, "return 2")
-  T.focus(new)
-  T.wait("the focus", function() return T.state(new).active end)
-  vim.wait(400)
+  T.review_keys(new)
   return new, T.pid(new)
 end
 

@@ -170,7 +170,7 @@ known[2] = nil
 T.ex(split, "quit")
 closed(view)
 T.key(view, "space", "e")
-local shell = T.shell(T.root, "/bin/cat")
+local shell = T.agent()
 T.focus(shell)
 T.shows(view, "Late")
 vim.wait(300)
