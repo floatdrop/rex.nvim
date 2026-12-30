@@ -14,21 +14,24 @@ concurrency:
 
 jobs:
   test:
-    name: ${{ matrix.os }}, Neovim ${{ matrix.neovim }}
+    name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [macos, ubuntu]
-        neovim: [0.12.7, 0.13.0]
     steps:
       - uses: actions/checkout@v7
       - name: Install ripgrep
         run: command -v rg || brew install ripgrep || { sudo apt-get update && sudo apt-get install -y ripgrep; }
       - name: Install Rex and Neovim
         run: |
-          sh .github/setup.sh "v${{ matrix.neovim }}" "$RUNNER_TEMP/bin"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Test
-        run: nvim --clean -l tests/run.lua
+          sh .github/setup.sh v0.12.7 "$RUNNER_TEMP/0.12"
+          sh .github/setup.sh v0.13.0 "$RUNNER_TEMP/0.13"
+      # One after the other in one job, because macOS machines are scarce.
+      - name: Neovim 0.12
+        run: PATH="$RUNNER_TEMP/0.12:$PATH" nvim --clean -l tests/run.lua
+      - name: Neovim 0.13
+        if: ${{ !cancelled() }}
+        run: PATH="$RUNNER_TEMP/0.13:$PATH" nvim --clean -l tests/run.lua
