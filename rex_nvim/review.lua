@@ -121,8 +121,15 @@ return function(client)
     if not ok then return warn("review.nvim is missing. Close this tab and start the review again.") end
     review.setup(vim.g.rex_review or {})
     require("codediff.ui.view.actions.panes").open_in_prev_tab = open_in_project
+    local shown
     api.nvim_create_autocmd("User", { pattern = "CodeDiffRender", callback = vim.schedule_wrap(function(ev)
       for _, win in ipairs(fn.win_findbuf(ev.data.modified_bufnr)) do show_top(win) end
+      -- review.nvim sets its keys 100 ms after a file is chosen. Git can take
+      -- longer to load it, and then the file would have none.
+      local file = { ev.data.path, ev.data.original_bufnr, ev.data.modified_bufnr }
+      if vim.deep_equal(file, shown) then return end
+      shown = file
+      api.nvim_exec_autocmds("User", { group = "review", pattern = "CodeDiffFileSelect", data = ev.data })
     end) })
     api.nvim_create_autocmd("CursorMoved", { callback = function() if fn.line(".") == 1 then show_top(0) end end })
     local close = review.close
