@@ -104,7 +104,7 @@ T.pass("Telescope gets a floating pane and opens the file where it was called")
 T.wait("the floating pane to close", function() return #T.blocks("nvim.view") == 2 end)
 T.key(view, "space", "e")
 local tree = T.new_block("nvim.tree", {}, 40, 20)
-T.shows(tree, "first.lua")
+T.shows(tree, "needle.lua") -- it goes to the file in the editor first
 T.ex(tree, "call search('first.lua')")
 T.key(tree, "enter")
 T.wait("the file in a file pane", function() return T.state(view).path == T.root .. "/first.lua" end)

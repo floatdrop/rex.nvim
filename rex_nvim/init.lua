@@ -39,7 +39,7 @@ local function attach(view)
     attach = true, sidebar = view.cache.sidebar,
     path = state.path or options.path, cursor = state.cursor or options.cursor,
     pid = options.pid, buffer = not state.path and options.buffer or nil, window = options.window,
-    token = options.token, layer = options.token ~= nil or nil, stay = options.stay,
+    token = options.token, layer = options.token ~= nil or nil, stay = options.stay, share = options.share,
     width = view.cache.width, height = view.cache.height,
   })
 end
@@ -135,12 +135,17 @@ local function receive(editor, line)
     end)
   elseif frame.copy then
     view:copy(frame.copy)
+  elseif frame.resize then
+    view:after(0, function() layout.resize(editor.session, view.id, frame.resize) end)
   elseif frame.focus then
     -- Follow a closing split to its neighbor, but don't jump to an unrelated
     -- editor when the last view in the shell's place closes.
     if not frame.after_close or editor.focus_layer and editor.focus_layer == view.cache.layer then
       view:after(0, function() layout.focus(editor.session, view.id) end)
     end
+  elseif frame.layout and frame.layout.share and not editor.focus_layer then
+    -- A popup that opens late must not take the focus from another tab or pane.
+    send(view, { stays = true })
   elseif frame.layout then
     view:after(0, function()
       local _, err = layout.from_view(view, frame.layout)
@@ -263,6 +268,7 @@ local view_type = {
       buffer = { type = "integer" }, window = { type = "integer" }, pid = { type = "integer" },
       token = { type = "integer" }, title = { type = "string" }, shortcut = { type = "string" },
       stay = { type = "boolean" }, -- leave the focus where it is
+      share = { type = "array" }, -- of the screen that a popup takes up, see ui.lua
     },
   },
   methods = {

@@ -19,7 +19,7 @@ Each project's socket, log and unsaved text are in `~/.local/state/rex.nvim`.
 
 ## Configurations
 
-`client.lua` and `plugins.lua` run before any configuration, the one in `config/` or a person's own. `client.lua` knows windows and panes but no plugins. Whatever a plugin needs to work well in Rex goes in `plugins.lua`, which changes its module when it gets loaded. `config/` is for preferences: options, keys and which plugins to use.
+`client.lua` and `plugins.lua` run before any configuration, the one in `config/` or a person's own. `client.lua` knows windows and panes but no plugins. Whatever a plugin needs to work well in Rex goes in `plugins.lua`, which changes its module when it gets loaded. Popups need nothing there: `ui.lua` moves each one that covers at least half of its pane to a floating pane. `config/` is for preferences: options, keys and which plugins to use.
 
 ## Commands for plugins and scripts
 

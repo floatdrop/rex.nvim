@@ -99,7 +99,7 @@ local function block_for(editor_id, request)
     options = {
       editor_id = editor_id, path = request.path, cursor = request.cursor, pid = request.pid,
       buffer = request.buffer, window = request.window, token = request.token, title = request.title,
-      shortcut = request.shortcut, stay = request.stay,
+      shortcut = request.shortcut, stay = request.stay, share = request.share,
     },
   }
 end
@@ -113,13 +113,33 @@ function layout.open(session, editor_id, anchor, request)
     })
   elseif request.kind == "layer" then
     return create(session, "session.new_layer", {
-      layout = block, focus = true, bounds = { x = 0.08, y = 0.08, w = 0.84, h = 0.84 },
+      layout = block, focus = true, bounds = request.bounds or { x = 0.08, y = 0.08, w = 0.84, h = 0.84 },
     })
   end
   return create(session, "session.new_split", {
     anchor_id = anchor, layout = block, focus = not request.stay, side = request.before and "before" or "after",
     direction = request.kind == "below" and "vertical" or "horizontal", ratio = request.ratio or 0.5,
   })
+end
+
+--- Make the floating pane of a block larger or smaller around its center.
+---@param by number[] factors for its width and height
+function layout.resize(session, id, by)
+  local view = rex.call("session.view", { session_id = session })
+  for _, window in ipairs(view and view.windows or {}) do
+    for _, layer in ipairs(window.layers) do
+      for _, block in ipairs(layer.bounds and layer.blocks or {}) do
+        if block.block_id == id then
+          local x, y, width, height = unpack(layer.bounds)
+          local w, h = math.min(1, width * by[1]), math.min(1, height * by[2])
+          return rex.call("session.resize_layer", { session_id = session, layer_id = layer.layer_id, bounds = {
+            x = math.max(0, math.min(1 - w, x + (width - w) / 2)), y = math.max(0, math.min(1 - h, y + (height - h) / 2)),
+            w = w, h = h,
+          } })
+        end
+      end
+    end
+  end
 end
 
 -- The tab that each pane is in.

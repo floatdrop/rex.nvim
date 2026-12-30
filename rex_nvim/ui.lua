@@ -66,7 +66,7 @@ local checking, retries = false, 0
 local function check_size()
   local view = views[focused]
   local width, height = screen.size()
-  if not view or not width or width == view.width and height == view.height then
+  if not view or not width or width == view.columns and height == view.rows then
     retries = 0
     return
   end
@@ -76,20 +76,75 @@ local function check_size()
     checking = false
     local target = views[focused]
     width, height = screen.size()
-    if target and (width ~= target.width or height ~= target.height) then
+    if target and (width ~= target.columns or height ~= target.rows) then
       retries = retries + 1
-      notify("nvim_ui_try_resize", target.width, target.height)
+      notify("nvim_ui_try_resize", target.columns, target.rows)
     end
     check_size()
   end, 150)
 end
 
+-- A popup that covers at least half of a pane moves to a floating pane. That one
+-- shows only the popup, on a screen that is larger: as large as the tab, because
+-- its share of the tab is the popup's share of the screen.
+local changed, moved
+local function covers(popup, view) return 2 * popup.width * popup.height >= view.width * view.height end
+local function move_popup()
+  local view, popup = views[focused], screen.popup()
+  if not popup or popup.root ~= moved then moved = nil end
+  if not view or not popup or moved or view.layer or not view.state then return end
+  if not covers(popup, view) then return end
+  local w, h = math.min(0.9, popup.width / view.width), math.min(0.9, popup.height / view.height)
+  local x = (popup.x + popup.width / 2) / view.width - w / 2
+  local y = (popup.y + popup.height / 2) / view.height - h / 2
+  local bounds = { x = math.max(0, math.min(x, 1 - w)), y = math.max(0, math.min(y, 1 - h)), w = w, h = h }
+  -- Don't show it in the old place for a moment, unless something goes wrong.
+  moved, view.moving = popup.root, true
+  local function stay()
+    view.moving = nil
+    changed()
+  end
+  vim.defer_fn(stay, 1000)
+  request("nvim_exec_lua", { "return require('rex_nvim').move_popup(...)", { focused, bounds } }, function(_, moves)
+    if moves ~= true then stay() end
+  end)
+end
+
+-- Some popups have a size of their own, or change it. Once it has settled, make
+-- the floating pane fit. A spare column or row comes from rounding.
+local settling = assert(uv.new_timer())
+local function follow_popup()
+  local view = views[focused]
+  if not view or not view.share then return end
+  local box, before = screen.popup(), view.box
+  -- A small one on top of it, such as a question, changes nothing.
+  if not box or not covers(box, view) then box = before and screen.popup(before.root) or box or before end
+  view.box = box
+  if not box then return end
+  local x, y = view.width - box.width, view.height - box.height
+  if x >= 0 and x <= 2 and y >= 0 and y <= 2 then
+    view.attempts = 0
+    settling:stop()
+  elseif view.attempts < 5 and not (settling:is_active() and before and before.width == box.width and before.height == box.height) then
+    local id = focused
+    settling:start(200, 0, vim.schedule_wrap(function()
+      if views[id] ~= view or focused ~= id then return end
+      view.attempts = view.attempts + 1
+      view.share = { box.width / view.columns, box.height / view.rows }
+      view.follows = true
+      send({ id = id, resize = { box.width / view.width, box.height / view.height } })
+    end))
+  end
+end
+
 local scheduled = false
-local function changed()
+function changed()
   if scheduled then return end
   scheduled = true
   vim.defer_fn(function()
     scheduled = false
+    move_popup()
+    follow_popup()
     check_size()
     fade_message()
     render()
@@ -100,9 +155,19 @@ end
 -- screen. Keeping it the size of the focused pane makes them fit that pane.
 local global = {}
 local function fit(view)
-  if not view or global.width == view.width and global.height == view.height then return end
-  global.width, global.height, retries = view.width, view.height, 0
-  notify("nvim_ui_try_resize", view.width, view.height)
+  if not view or global.width == view.columns and global.height == view.rows then return end
+  global.width, global.height, retries = view.columns, view.rows, 0
+  notify("nvim_ui_try_resize", view.columns, view.rows)
+end
+
+local function resize(view, width, height)
+  view.width, view.height = width, height
+  if not view.share then
+    view.columns, view.rows = width, height
+  elseif not (view.follows and width >= view.box.width and height >= view.box.height) then
+    view.columns, view.rows = math.floor(width / view.share[1]), math.floor(height / view.share[2])
+  end
+  view.follows = nil
 end
 
 local names = {
@@ -164,16 +229,19 @@ local function drain()
   while ready and not busy and #pending > 0 do
     local req = table.remove(pending, 1)
     if req.attach then
-      views[req.id] = { width = req.width or 80, height = req.height or 24 }
-      req.width, req.height = views[req.id].width, views[req.id].height
+      req.width, req.height = req.width or 80, req.height or 24
+      views[req.id] = { layer = req.layer, share = req.share, below = req.share and focused, opened = uv.now(), attempts = 0 }
     end
     local view = views[req.id]
     if req.width and view then
-      view.width, view.height = req.width, req.height
+      resize(view, req.width, req.height)
       if focused == req.id then fit(view) end
     end
     local is_input = req.key or req.mouse or req.paste
-    local refocus = (req.focus or is_input) and focused ~= req.id
+    -- Typed before Rex gave the focus to the floating pane of a popup.
+    local top = views[focused]
+    local late = req.key and top and top.below == req.id and uv.now() - top.opened < 1000
+    local refocus = (req.focus or is_input) and focused ~= req.id and not late
     if is_input and view and not refocus then
       dispatch(req, view)
     elseif req.global or view and (refocus or not (req.focus or is_input)) then
@@ -215,6 +283,12 @@ local function unblock()
 end
 
 local function enqueue(req)
+  if req.stays or req.focus then -- a popup waits until its pane has the focus
+    if req.focus then moved = nil end
+    if views[req.id] then views[req.id].moving = nil end
+    changed()
+    if req.stays then return end
+  end
   if not req.close then
     pending[#pending + 1] = req
     return
@@ -244,6 +318,7 @@ function events.state(id, state)
   local view = views[id]
   if not view then return end
   view.state = state
+  if not state.active then view.moving = nil end
   if state.active and focused ~= id then
     focused = id
     fit(view)

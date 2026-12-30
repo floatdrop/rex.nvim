@@ -1,6 +1,7 @@
 -- Connects plugins to Rex, in the configuration that ships with rex.nvim and in
 -- people's own. Runs before either. A plugin that is not known here works as it
--- does in any Neovim: its splits become panes, and its popups show inside a pane.
+-- does in any Neovim: its splits become panes, its large popups floating panes, and
+-- its small popups show inside a pane.
 local rex = ...
 local api = vim.api
 

@@ -120,9 +120,9 @@ function events.win_external_pos(id, win)
   grid.win, grid.kind, grid.x, grid.y = win, "external", 0, 0
 end
 
-function events.win_float_pos(id, win, _, _, row, col, mouse, zindex, order, screen_row, screen_col)
+function events.win_float_pos(id, win, _, parent, row, col, mouse, zindex, order, screen_row, screen_col)
   local grid = ensure(id)
-  grid.win, grid.kind = win, "float"
+  grid.win, grid.kind, grid.parent = win, "float", parent
   grid.x, grid.y = screen_col or math.floor(col), screen_row or math.floor(row)
   grid.mouse, grid.order = mouse, order or zindex
 end
@@ -160,8 +160,52 @@ function screen.message()
   return select(2, has_message())
 end
 
-local function stack(state)
-  local layers, overlays = {}, {}
+-- The popup that this one hangs from, if that is placed on the whole screen (grid
+-- 1) and not at a window or the cursor.
+local function root_of(grid)
+  while grid and grid.kind == "float" do
+    if grid.parent == 1 then return grid end
+    grid = grids[grid.parent]
+  end
+end
+
+-- Whether a popup is next to an area, with at most one cell between them. One that
+-- is on top of it is something else, such as a question.
+local function beside(grid, left, top, right, bottom)
+  local x = math.max(grid.x - right, left - grid.x - grid.width)
+  local y = math.max(grid.y - bottom, top - grid.y - grid.height)
+  return math.max(x, y) >= 0 and math.max(x, y) <= 1
+end
+
+--- The part of the screen taken by a popup, by default the one with the cursor,
+--- together with those that make it up: all that hang from it, and those beside it
+--- that can have the cursor too, such as the preview of a picker.
+local latest
+function screen.popup(popup)
+  local current = cursor and grids[cursor.id]
+  if current and current ~= messages then latest = root_of(current) end
+  popup = popup or latest
+  if not popup or popup.kind ~= "float" then return end
+  local left, top, right, bottom = popup.x, popup.y, popup.x + popup.width, popup.y + popup.height
+  local members, grown = { [popup] = true }, true
+  while grown do
+    grown = false
+    for _, grid in pairs(grids) do
+      local root = not members[grid] and grid.width > 0 and root_of(grid)
+      if root and (members[root] or grid.mouse and beside(grid, left, top, right, bottom)) then
+        members[grid], members[root], grown = true, true, true
+        left, right = math.min(left, grid.x, root.x), math.max(right, grid.x + grid.width, root.x + root.width)
+        top, bottom = math.min(top, grid.y, root.y), math.max(bottom, grid.y + grid.height, root.y + root.height)
+      end
+    end
+  end
+  left, top = math.max(0, left), math.max(0, top)
+  right, bottom = math.min(grids[1].width, right), math.min(grids[1].height, bottom)
+  return { root = popup, x = left, y = top, width = right - left, height = bottom - top }
+end
+
+local function stack(view)
+  local state, layers, overlays = view.state, {}, {}
   -- The base layout is only visible while Neovim insists on a window that
   -- cannot be a pane, such as the command-line window.
   if state.base then layers[1] = grids[1] end
@@ -169,7 +213,7 @@ local function stack(state)
     if state.base and grid.kind == "normal"
         or not state.base and grid.kind == "external" and grid.win == state.window then
       layers[#layers + 1] = grid
-    elseif grid.kind == "float" and state.active then
+    elseif grid.kind == "float" and state.active and not view.moving then
       overlays[#overlays + 1] = grid
     end
   end
@@ -181,20 +225,21 @@ local function stack(state)
   return layers
 end
 
-local function position(grid, width, height)
+local function position(grid, view)
   if grid == messages then
-    return 0, height - (grids[1].height - messages.y)
+    return 0, view.height - (grids[1].height - messages.y)
   elseif grid.kind == "float" then
-    return math.max(0, math.min(grid.x, width - grid.width)), math.max(0, math.min(grid.y, height - grid.height))
+    local left, top = grid.x - (view.box and view.box.x or 0), grid.y - (view.box and view.box.y or 0)
+    return math.max(0, math.min(left, view.width - grid.width)), math.max(0, math.min(top, view.height - grid.height))
   end
   return grid.x or 0, grid.y or 0
 end
 
 function screen.hit(view, x, y)
-  local layers = stack(view.state)
+  local layers = stack(view)
   for i = #layers, 1, -1 do
     local grid = layers[i]
-    local left, top = position(grid, view.width, view.height)
+    local left, top = position(grid, view)
     if grid.mouse ~= false and grid ~= messages and x >= left and y >= top
         and x < left + grid.width and y < top + grid.height then
       return grid.id, y - top, x - left
@@ -267,8 +312,8 @@ function screen.render(id, view)
   for y = 0, height - 1 do canvas[y] = {} end
   state.grid = nil
   local prompt = false
-  for _, grid in ipairs(stack(state)) do
-    local left, top = position(grid, width, height)
+  for _, grid in ipairs(stack(view)) do
+    local left, top = position(grid, view)
     if grid.win == state.window then
       state.grid = grid.id
       state.width, state.height = grid.width, grid.height

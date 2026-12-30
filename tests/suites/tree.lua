@@ -44,6 +44,7 @@ local function click(name, times)
     end
   ]]):format(times, T.sid, tree, row(name) - 1))
 end
+vim.wait(1000) -- Neo-tree is still busy going to the file that was just opened
 T.focus(tree)
 click("main.lua", 1)
 selected("main.lua")

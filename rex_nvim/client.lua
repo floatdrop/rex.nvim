@@ -99,7 +99,7 @@ local mode_names = {
 
 -- What to call a window that shows no file: the file in it at a review, or the
 -- name of the plugin that it belongs to.
-local plugin_names = { ["neo-tree"] = "Files", aerial = "Outline", snacks_layout_box = "Explorer" }
+local plugin_names = { ["neo-tree"] = "Files", ["neo-tree-popup"] = "Files", aerial = "Outline", snacks_layout_box = "Explorer" }
 local function label_of(buf)
   local type = vim.bo[buf].filetype
   local unnamed = vim.bo[buf].buftype == "nofile" and type ~= "" and api.nvim_buf_get_name(buf) == ""
@@ -224,10 +224,17 @@ end
 
 -- Panes ----------------------------------------------------------------------
 
-local function open_window(buf, width, height)
+local function open_window(buf, width, height, behind)
   -- A new window copies options from the current one. Start from the base so
   -- that a pane does not inherit the look of a quickfix list or a diff.
   local from = ensure_base()
+  if behind then -- a popup, which must not notice
+    return api.nvim_win_call(from, function()
+      return api.nvim_open_win(buf, false, {
+        external = true, width = width, height = height, border = "none", style = "minimal", noautocmd = true,
+      })
+    end)
+  end
   if from then vim.cmd("noautocmd call nvim_set_current_win(" .. from .. ")") end
   return api.nvim_open_win(buf, true, {
     external = true, width = width, height = math.max(1, height), border = "none",
@@ -306,11 +313,12 @@ local function attach(req)
     view = { win = open_window(scratch(), req.width, req.height - 1), sidebar = req.sidebar }
     M.sidebars[req.sidebar](view.win, previous)
   elseif req.token then
-    if not (same and layers[req.token]) then
+    local layer = same and layers[req.token]
+    if not layer then
       notify(req.chan, "close", id)
       return
     end
-    view = { win = open_window(scratch(), req.width, req.height), layer = req.token }
+    view = { win = open_window(scratch(), req.width, req.height, layer.popup), layer = req.token }
   elseif same and valid(req.window) and not by_win[req.window] then
     view = { win = req.window }
     fit(view, req.width, req.height)
@@ -328,6 +336,10 @@ local function attach(req)
   view.chan = req.chan
   views[id], by_win[view.win] = view, id
   if not view.layer then view.width, view.height = req.width, math.max(1, req.height - 1) end
+  if view.layer and layers[view.layer] and layers[view.layer].popup and floating(previous) then
+    active, announced = id, id
+    return
+  end
   -- On launch and reconnect a sidebar can arrive after the file. If a person
   -- asked for it, Rex gives it the focus.
   if (view.sidebar or req.stay) and by_win[previous] and valid(previous) then
@@ -513,20 +525,70 @@ function M.zoom() return layout({ kind = "zoom" }) end
 ---@param direction "left"|"right"|"up"|"down"
 function M.navigate(direction) return layout({ kind = "navigate", direction = direction }) end
 
+-- Popups that cover most of a pane move to a floating pane, see ui.lua.
+local function placed(win)
+  local config = api.nvim_win_get_config(win)
+  local edge = type(config.border) == "table" and 2 or 0
+  return { config.row, config.col, config.width + edge, config.height + edge, vim.o.columns, vim.o.lines, edge }
+end
+
+-- Its own title, or the program, plugin or file in it.
+local function title_of(win)
+  local buf, title = api.nvim_win_get_buf(win), ""
+  for _, part in ipairs(api.nvim_win_get_config(win).title or {}) do title = title .. part[1] end
+  title = vim.trim(title:gsub("%s+", " "))
+  if title ~= "" then return title end
+  local name, type = api.nvim_buf_get_name(buf), vim.bo[buf].filetype
+  local program = name:match("^term://.*//%d+:([^%s;]+)")
+  if not program and vim.bo[buf].buftype ~= "" and type ~= "" then return label_of(buf) or type end
+  title = fn.fnamemodify(program or name, ":t")
+  return title ~= "" and title or "Neovim"
+end
+
+function M.move_popup(id, bounds)
+  local win = api.nvim_get_current_win()
+  -- A comment in a review belongs next to the changes.
+  if review or active ~= id or not floating(win) then return false end
+  token = token + 1
+  layers[token] = { origin = views[id].win, popup = win, placed = placed(win) }
+  return layout({
+    kind = "layer", token = token, title = title_of(win), bounds = bounds, share = { bounds.w, bounds.h },
+  })
+end
+
+-- A single popup that ignores the new size of the screen keeps its share of it.
+local function scale(layer)
+  local win = layer.popup
+  if not valid(win) or api.nvim_win_get_config(win).relative ~= "editor" then return end
+  for _, other in ipairs(api.nvim_tabpage_list_wins(0)) do
+    if other ~= win and floating(other) and vim.wo[other].winblend < 50 then return end
+  end
+  local before, now = layer.placed, placed(win)
+  if vim.deep_equal({ unpack(before, 1, 4) }, { unpack(now, 1, 4) }) then
+    local x, y = now[5] / before[5], now[6] / before[6]
+    api.nvim_win_set_config(win, {
+      relative = "editor", row = math.floor(now[1] * y), col = math.floor(now[2] * x),
+      width = math.max(1, math.floor(now[3] * x) - now[7]), height = math.max(1, math.floor(now[4] * y) - now[7]),
+    })
+  end
+  layer.placed = placed(win)
+end
+
 local function finish_layer(id)
   close(id)
   broadcast("close", id)
 end
 
+local relayout
 local function start_layer(id)
   local view = views[id]
   local layer = view and layers[view.layer]
   if not layer then return end
-  local ok, err = pcall(layer.run, layer.origin)
+  local ok, err = pcall(layer.run or relayout, layer.origin)
   if not ok then vim.notify(tostring(err), vim.log.levels.ERROR) end
   -- The layer lasts as long as focus stays in the floats it opened. Pickers
   -- open late, or not at all when they find nothing.
-  local seen, waited = false, 0
+  local seen, waited = layer.popup ~= nil, 0
   local timer = assert(vim.uv.new_timer())
   timer:start(60, 60, vim.schedule_wrap(function()
     if timer:is_closing() then return end
@@ -546,11 +608,16 @@ end
 -- Popups lay themselves out again on VimResized. Neovim skips that event while
 -- another autocommand runs, so repeat it once the size of a layer has settled.
 local settle = assert(vim.uv.new_timer())
-local function relayout()
+function relayout()
   settle:start(80, 0, vim.schedule_wrap(function()
     for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
-      if floating(win) then return api.nvim_exec_autocmds("VimResized", { modeline = false }) end
+      if floating(win) then
+        api.nvim_exec_autocmds("VimResized", { modeline = false })
+        break
+      end
     end
+    local layer = views[active] and layers[views[active].layer]
+    if layer and layer.popup then scale(layer) end
   end))
 end
 
@@ -659,7 +726,7 @@ function M.request(chan, req)
     if req.token and layers[req.token] then
       local run = layers[req.token].run
       layers[req.token] = nil
-      run(api.nvim_get_current_win())
+      if run then run(api.nvim_get_current_win()) end
     end
   elseif not view then
     return
@@ -688,6 +755,9 @@ function M.request(chan, req)
     active, announced = id, id
     M.shortcuts[req.shortcut]()
   elseif req.focus and valid(view.win) then
+    -- A popup must not show up in this pane before start_layer notices.
+    local top = active ~= id and views[active] and layers[views[active].layer]
+    if top and top.popup then finish_layer(active) end
     -- A floating window, such as a picker, belongs to the pane it opened in.
     if view.sidebar and active ~= id then vim.cmd.stopinsert() end
     if not (active == id and floating(api.nvim_get_current_win())) then api.nvim_set_current_win(view.win) end

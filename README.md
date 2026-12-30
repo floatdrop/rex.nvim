@@ -98,7 +98,7 @@ Your keys for moving between windows, such as `Ctrl-H`, move between Rex panes. 
 | [Neo-tree](https://github.com/nvim-neo-tree/neo-tree.nvim) | `:Neotree` is the project tree |
 | [aerial.nvim](https://github.com/stevearc/aerial.nvim) | `:AerialToggle` is the outline |
 
-Other plugins look like they do in plain Neovim. Their splits are Rex panes, and their popups show inside a pane.
+Other plugins look like they do in plain Neovim, with their splits as Rex panes. Large popups, such as those of [fzf-lua](https://github.com/ibhagwan/fzf-lua), [lazy.nvim](https://github.com/folke/lazy.nvim) and [Mason](https://github.com/mason-org/mason.nvim), get a floating pane too. Small ones show inside the pane.
 
 The tree doesn't open by itself, and Rex keeps `Cmd-P` and `Cmd-/`. `:colorscheme rex` gives you the theme of the bundled config. `vim.g.rex_nvim` is set, in case your config should do something different in Rex.
 

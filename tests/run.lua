@@ -171,7 +171,13 @@ function T.resize(id, columns, rows) T.call(id, "resize", { columns = columns, r
 function T.state(id) return T.call(id, "state") end
 function T.title(id) return T.call(id, "title").title end
 function T.screen(id) return T.cli("capture", "-s", T.sid, "-b", id, "--trim") end
-function T.key(id, ...) for _, key in ipairs({ ... }) do T.cli("send-key", "-s", T.sid, "-b", id, key) end end
+function T.key(id, ...)
+  for i, key in ipairs({ ... }) do
+    local ok, err = T.try("send-key", "-s", T.sid, "-b", id, key)
+    -- The last one can close the pane before rex is done with it.
+    if not ok and not (i == select("#", ...) and err:find("block not found", 1, true)) then error(err, 2) end
+  end
+end
 function T.type(id, text) T.cli("send", "-s", T.sid, "-b", id, "--", text) end
 function T.focus(id) T.cli("focus", "-s", T.sid, id) end
 
