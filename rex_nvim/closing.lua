@@ -124,8 +124,10 @@ return function(client)
     timer:start(grace, 0, function()
       -- A question that Neovim asks would hold back everything scheduled.
       local mode = api.nvim_get_mode()
-      if mode.blocking or mode.mode:find("^r") then api.nvim_input("<C-c>") end
-      vim.schedule(quit)
+      if not mode.blocking and not mode.mode:find("^r") then return vim.schedule(quit) end
+      api.nvim_input("<C-c>")
+      -- Only now does Neovim notice that the bridge is gone, see visible.
+      timer:start(200, 0, vim.schedule_wrap(quit))
     end)
   end
 
