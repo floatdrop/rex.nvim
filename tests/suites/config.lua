@@ -90,6 +90,12 @@ T.key(layer, "escape", "escape")
 T.wait("the problem", function() return T.screen(view):find("late problem", 1, true) end)
 T.pass("problems found while a search is open show up afterwards")
 
+T.key(view, "space", "/")
+layer = T.new_block("nvim.view", { view }, 100, 30)
+T.key(layer, "escape", "escape")
+T.wait("the floating pane to close", function() return #T.blocks("nvim.view") == 1 end, 1500)
+T.pass("a search that is closed at once leaves no empty pane behind")
+
 T.write(T.root .. "/tool.lua", { "local M = {}", "local function helper()", "  local value = 1", "end", "function M.run() end" })
 T.ex(view, "edit tool.lua")
 T.wait("the file", function() return T.state(view).path == T.root .. "/tool.lua" end)

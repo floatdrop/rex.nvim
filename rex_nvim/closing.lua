@@ -163,7 +163,12 @@ return function(client)
   api.nvim_create_autocmd("UILeave", { callback = function()
     if #api.nvim_list_uis() <= 1 then leave() end -- The one that leaves is still listed.
   end })
-  -- A bridge that went away before Neovim had finished starting had no UI.
-  api.nvim_create_autocmd("VimEnter", { once = true, callback = function() if not visible() then leave() end end })
+  -- Neovim drops the event during another autocommand, and a bridge that went away
+  -- while Neovim was starting had no UI, so look as well.
+  local function look()
+    if vim.v.vim_did_enter == 1 and #api.nvim_list_uis() == 0 and not visible() and not timer:is_active() then leave() end
+    vim.defer_fn(look, 1000)
+  end
+  look()
   return M
 end

@@ -164,6 +164,15 @@ for _, id in ipairs(panes) do
   T.wait("focus back after closing it in Rex", function() return T.focused() == id and T.state(id).active end)
 end
 T.pass("closing a popup returns to the pane that opened it, also when there are several")
+
+T.cli("block", "close", "-s", T.sid, popup())
+T.wait("focus back", function() return T.focused() == panes[#panes] end)
+local next_popup = popup()
+vim.wait(300)
+T.equal(T.focused(), next_popup, "The popup opened right after another one was closed in Rex")
+T.key(next_popup, "escape")
+T.wait("it to close", function() return #T.blocks("nvim.view") == #panes end)
+T.pass("a popup stays open when the one before it was only just closed in Rex")
 T.focus(a)
 T.wait("focus", function() return T.state(a).active end)
 

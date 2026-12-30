@@ -355,7 +355,8 @@ local function close(id)
   local view = views[id]
   forget(id)
   if not view then return end
-  if view.layer then
+  local moved = vim.iter(pairs(layers)):any(function(_, layer) return layer.popup end)
+  if view.layer and not moved then -- a popup that moves to a pane of its own stays
     for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
       if valid(win) and floating(win) then pcall(api.nvim_win_close, win, true) end
     end
@@ -584,11 +585,20 @@ local function start_layer(id)
   local view = views[id]
   local layer = view and layers[view.layer]
   if not layer then return end
+  -- Rex reports a closed pane a moment late. Its popup must be gone by now, or
+  -- closing it would take the new one along.
+  for other, old in pairs(vim.deepcopy(views)) do
+    if old.layer and other ~= id then finish_layer(other) end
+  end
+  -- The layer lasts as long as focus stays in the floats it opened. Pickers
+  -- open late, or not at all when they find nothing. Some are gone again before
+  -- the timer looks for them.
+  local seen, waited = layer.popup ~= nil, 0
+  local entered = api.nvim_create_autocmd("WinEnter", { callback = function()
+    seen = seen or floating(api.nvim_get_current_win())
+  end })
   local ok, err = pcall(layer.run or relayout, layer.origin)
   if not ok then vim.notify(tostring(err), vim.log.levels.ERROR) end
-  -- The layer lasts as long as focus stays in the floats it opened. Pickers
-  -- open late, or not at all when they find nothing.
-  local seen, waited = layer.popup ~= nil, 0
   local timer = assert(vim.uv.new_timer())
   timer:start(60, 60, vim.schedule_wrap(function()
     if timer:is_closing() then return end
@@ -596,6 +606,7 @@ local function start_layer(id)
     seen, waited = seen or float, waited + 60
     if views[id] and (float or not seen and waited < 3000 and ok) then return end
     timer:close()
+    api.nvim_del_autocmd(entered)
     if not views[id] then return end
     if valid(layer.origin) and by_win[api.nvim_get_current_win()] == id then
       api.nvim_set_current_win(layer.origin)
@@ -731,7 +742,8 @@ function M.request(chan, req)
   elseif not view then
     return
   elseif req.close then
-    local layer = layers[view.layer]
+    -- This arrives a moment late, see start_layer.
+    local layer = active == id and layers[view.layer]
     close(id)
     if layer and valid(layer.origin) then api.nvim_set_current_win(layer.origin) end
   elseif req.start then

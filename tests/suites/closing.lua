@@ -14,6 +14,13 @@ ends(pid)
 T.pass("also while Neovim waits for a key")
 
 tab, pid = open()
+T.lua([[vim.api.nvim_create_autocmd("User", { pattern = "Slow", callback = function() vim.wait(1000, function() end) end })
+  vim.defer_fn(function() vim.cmd("doautocmd User Slow") end, 20) return true]])
+T.cli("window", "close", "-s", T.sid, tab.window_id)
+ends(pid)
+T.pass("also while an autocommand runs, when Neovim does not notice")
+
+tab, pid = open()
 edit(tab.view, a, "undone ")
 local finish = T.close_undoable(tab.window_id)
 vim.wait(1000)
